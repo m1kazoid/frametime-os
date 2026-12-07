@@ -10,22 +10,55 @@ $script:Logs = New-Object System.Collections.ArrayList
 function Log([string]$m) { [void]$script:Logs.Add($m); Add-Content -Path (Join-Path $Root 'log.txt') -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $m" -Encoding UTF8 }
 function New-List { return (New-Object System.Collections.ArrayList) }
 
+$MirrorKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Frametime'
+function Read-StateFile([string]$f) {
+    if (-not (Test-Path $f)) { return $null }
+    try { return (Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { Log "state read failed ($f): $($_.Exception.Message)"; return $null }
+}
 function Load-State {
-    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; RestoreDate = ''; Cores = $null; Hib = $false; AffinityTask = $false; RestorePoint = $false }
-    if (Test-Path $StateFile) {
-        try {
-            $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($k in 'Reg', 'Tasks', 'Irq', 'Applied') { if ($j.$k) { foreach ($i in @($j.$k)) { [void]$s[$k].Add($i) } } }
-            $s.Power = $j.Power
-            $s.Hib = [bool]$j.Hib
-            $s.AffinityTask = [bool]$j.AffinityTask
-            $s.RestoreDate = [string]$j.RestoreDate
-            $s.Cores = $j.Cores
-        } catch { }
+    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; RestoreDate = ''; Cores = $null; Hib = $false; AffinityTask = $false; RestorePoint = $false; PendingReboot = ''; Saved = '' }
+    $j = Read-StateFile $StateFile
+    if ($null -eq $j) { $j = Read-StateFile "$StateFile.bak"; if ($null -ne $j) { Log 'state restored from state.json.bak' } }
+    if ($null -ne $j) {
+        foreach ($k in 'Reg', 'Tasks', 'Irq', 'Applied') { if ($j.$k) { foreach ($i in @($j.$k)) { [void]$s[$k].Add($i) } } }
+        $s.Power = $j.Power
+        $s.Hib = [bool]$j.Hib
+        $s.AffinityTask = [bool]$j.AffinityTask
+        $s.RestoreDate = [string]$j.RestoreDate
+        $s.Cores = $j.Cores
+        $s.PendingReboot = [string]$j.PendingReboot
     }
+    # Second copy of the applied list lives in the registry, so a broken or missing state.json can't drop it.
+    try {
+        $m = (Get-ItemProperty -LiteralPath $MirrorKey -Name 'Applied' -ErrorAction Stop).Applied
+        foreach ($id in @($m)) { if ($id -and -not ($s.Applied -contains [string]$id)) { [void]$s.Applied.Add([string]$id) } }
+    } catch { }
     return $s
 }
-function Save-State { $State | ConvertTo-Json -Depth 8 | Set-Content -Path $StateFile -Encoding UTF8 }
+function Save-State {
+    $State.Saved = (Get-Date).ToString('s')
+    $json = $State | ConvertTo-Json -Depth 8
+    $tmp = "$StateFile.tmp"
+    try {
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        $null = (Get-Content $tmp -Raw -Encoding UTF8 | ConvertFrom-Json)
+        if (Test-Path $StateFile) { Copy-Item $StateFile "$StateFile.bak" -Force }
+        Move-Item $tmp $StateFile -Force
+    } catch { Log "state save failed: $($_.Exception.Message)" }
+    try {
+        if (-not (Test-Path -LiteralPath $MirrorKey)) { New-Item -Path $MirrorKey -Force | Out-Null }
+        New-ItemProperty -LiteralPath $MirrorKey -Name 'Applied' -PropertyType MultiString -Value ([string[]]@($State.Applied)) -Force | Out-Null
+    } catch { Log "mirror save failed: $($_.Exception.Message)" }
+}
+function Mark-Reboot { $State.PendingReboot = (Get-Date).ToString('s') }
+function Reboot-Pending {
+    if (-not $State.PendingReboot) { return $false }
+    try {
+        $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        if ($boot -gt [datetime]$State.PendingReboot) { $State.PendingReboot = ''; Save-State; return $false }
+    } catch { }
+    return $true
+}
 $State = Load-State
 
 # ---------------------------------------------------------------------------------------------
@@ -398,6 +431,16 @@ $ok = New-List
 $script:Extra = $null
 switch ($Action) {
     'restore' { Ensure-RestorePoint; Save-State }
+    'status' {
+        # If state got lost but svchost services are still merged in the registry, show the tweak as applied.
+        if (-not ($State.Applied -contains 'bg-split')) {
+            $n = 0
+            Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
+                if ((Get-ItemProperty -LiteralPath $_.PSPath -Name 'SvcHostSplitDisable' -ErrorAction SilentlyContinue).SvcHostSplitDisable -eq 1) { $n++ }
+            }
+            if ($n -ge 20) { [void]$State.Applied.Add('bg-split'); Log "status: svchost merge found in registry ($n services)"; Save-State }
+        }
+    }
     'cores-info' { Load-CoreTypes; $info = Get-CoreInfo; $info.saved = $State.Cores; $info.task = $State.AffinityTask; $script:Extra = $info }
     'cores-bench' {
         Load-CoreTypes; $info = Get-CoreInfo
@@ -419,6 +462,7 @@ switch ($Action) {
         if ($a.game.Count -gt 0 -and $exes.Count -gt 0) { Install-AffinityWatcher $exes (Mask-Of @($a.game)); Log "game $($exes -join ',') -> $($a.game -join ',')" }
         else { Remove-AffinityWatcher }
         $State.Cores = $a
+        Mark-Reboot
         Save-State
     }
     'cores-reset' {
@@ -427,6 +471,7 @@ switch ($Action) {
         $State.Irq.Clear()
         $keep = New-List; foreach ($r in $State.Reg) { if ($r.Path -notlike '*Affinity Policy') { [void]$keep.Add($r) } }
         $State.Reg = $keep; $State.Cores = $null
+        Mark-Reboot
         Save-State
         Log 'cores reset'
     }
@@ -438,6 +483,7 @@ switch ($Action) {
             try { & $all[$id]; [void]$ok.Add($id); if (-not ($State.Applied -contains $id)) { [void]$State.Applied.Add($id) } ; Log "applied $id" }
             catch { Log "failed $id : $($_.Exception.Message)" }
         }
+        if ($ok.Count) { Mark-Reboot }
         Save-State
     }
     'revert' {
@@ -448,6 +494,7 @@ switch ($Action) {
         if ($State.Power) { powercfg /setactive $State.Power | Out-Null; $State.Power = $null }
         powercfg /delete 77777777-7777-7777-7777-777777777777 2>$null | Out-Null
         if ($State.Hib) { powercfg /h on | Out-Null; $State.Hib = $false }
+        Mark-Reboot
         Save-State
         Log "reverted $n values"
     }
@@ -460,6 +507,7 @@ switch ($Action) {
     power = $State.Power
     logs = @($script:Logs)
     restoreDate = $State.RestoreDate
+    pendingReboot = (Reboot-Pending)
     cores = $State.Cores
     extra = $script:Extra
 } | ConvertTo-Json -Depth 8 -Compress

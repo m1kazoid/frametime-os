@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -15,11 +16,15 @@ fn script_body(name: &str) -> Option<&'static str> {
     }
 }
 
+static RUN_ID: AtomicU64 = AtomicU64::new(0);
+
 fn run_script(name: &str, args: &[String]) -> Result<String, String> {
     let body = script_body(name).ok_or_else(|| format!("unknown script {name}"))?;
     let dir: PathBuf = std::env::temp_dir().join("frametime");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{name}.ps1"));
+    // Unique file per run: two calls at once (or antivirus holding the old file after boot) can't clash.
+    let n = RUN_ID.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{name}-{}-{n}.ps1", std::process::id()));
     // Windows PowerShell 5.1 reads scripts as ANSI unless they start with a UTF-8 BOM.
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(body.as_bytes());
@@ -32,7 +37,9 @@ fn run_script(name: &str, args: &[String]) -> Result<String, String> {
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
-    let out = cmd.output().map_err(|e| format!("powershell: {e}"))?;
+    let out = cmd.output();
+    let _ = std::fs::remove_file(&path);
+    let out = out.map_err(|e| format!("powershell: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() && stdout.is_empty() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -78,9 +85,19 @@ async fn cores_apply(plan: String) -> Result<String, String> {
     run_async("tweaks", vec!["-Action".into(), "cores-apply".into(), "-Arg".into(), hex]).await
 }
 
+#[tauri::command]
+async fn reboot() -> Result<String, String> {
+    let mut cmd = Command::new("shutdown.exe");
+    cmd.args(["/r", "/t", "5", "/c", "Frametime OS: перезагрузка, чтобы изменения вступили в силу"]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    cmd.status().map_err(|e| e.to_string())?;
+    Ok("{\"ok\":true}".into())
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![scan, tweaks, cores_apply])
+        .invoke_handler(tauri::generate_handler![scan, tweaks, cores_apply, reboot])
         .run(tauri::generate_context!())
         .expect("error while running Frametime OS");
 }

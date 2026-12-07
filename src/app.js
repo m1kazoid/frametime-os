@@ -126,6 +126,7 @@ function viewWindows() {
   const n = S.sel.size;
   return `
   <header class="head"><h1>Windows</h1><p class="lead">Твики реестра и фоновые службы. Перед первым изменением создаётся точка восстановления, и каждое старое значение сохраняется, так что всё возвращается во вкладке «Откат».</p></header>
+  ${rebootBanner()}
   <div class="row">
     <section class="glass card" style="flex:1 1 420px;min-width:0;padding-bottom:10px"><h2>Твики</h2>${TWEAKS.map(swRow).join('')}</section>
     <section class="glass card" style="flex:1 1 420px;min-width:0;padding-bottom:10px"><h2>Фоновые процессы</h2>${BG.map(swRow).join('')}</section>
@@ -245,6 +246,7 @@ function viewCores() {
   return `
   <header class="head" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px"><div><h1>Ядра</h1><p class="lead">Игре свои ядра, видеокарте и USB отдельное. Нажми на ядро, чтобы отдать его под прерывания.</p></div>
     <button class="btn" data-act="cores-bench" ${C.busy ? 'disabled' : ''}>${C.busy === 'bench' ? 'Тестирую, ~20 с…' : sc ? 'Тест ядер заново' : 'Тест ядер'}</button></header>
+  ${rebootBanner()}
   <div class="row" style="align-items:stretch">
     <section class="glass card" style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column;align-items:center;gap:20px">
       <div class="legend"><span><i style="background:#fff"></i>Игра</span><span><i class="hatch"></i>Прерывания</span><span><i style="background:rgba(255,255,255,.14)"></i>Свободно</span></div>
@@ -304,7 +306,20 @@ async function rescan() {
   render();
 }
 async function loadStatus() {
-  try { S.tw = await call('tweaks', { action: 'status', ids: [] }); } catch (e) { S.tw = { applied: [], regCount: 0, tasks: 0 }; }
+  // Right after boot the first PowerShell start can fail or stall. Retry before showing anything as "not applied".
+  let last = '';
+  for (let i = 0; i < 4; i++) {
+    try { S.tw = await call('tweaks', { action: 'status', ids: [] }); S.twErr = null; return; }
+    catch (e) { last = String(e); await new Promise((r) => setTimeout(r, 1500 * (i + 1))); }
+  }
+  S.twErr = last;
+  if (!S.tw) S.tw = { applied: [], regCount: 0, tasks: 0 };
+  toast('Не смог прочитать, что уже применено. Нажми «Обновить статус» на вкладке Windows.');
+}
+function rebootBanner() {
+  if (S.twErr) return `<div class="glass reboot"><div><b>Статус не прочитан</b><div class="muted small">Галки ниже могут быть неточными. ${esc(S.twErr).slice(0, 160)}</div></div><button class="btn" data-act="status-reload">Обновить статус</button></div>`;
+  if (!S.tw || !S.tw.pendingReboot) return '';
+  return `<div class="glass reboot"><div><b>Нужна перезагрузка</b><div class="muted small">Изменения уже записаны. Часть из них, например объединение svchost и прерывания, заработает только после рестарта.</div></div><button class="btn primary" data-act="reboot">Перезагрузить сейчас</button></div>`;
 }
 
 document.addEventListener('click', async (e) => {
@@ -332,17 +347,22 @@ document.addEventListener('click', async (e) => {
     try {
       let r;
       if (TAURI) r = JSON.parse(await TAURI.invoke('cores_apply', { plan: JSON.stringify(plan) })); else r = { cores: plan, applied: [], regCount: 0 };
-      C.saved = r.cores; S.tw = Object.assign(S.tw || {}, { regCount: r.regCount, applied: r.applied || (S.tw && S.tw.applied) || [] });
+      C.saved = r.cores; S.tw = Object.assign(S.tw || {}, { regCount: r.regCount, applied: r.applied || (S.tw && S.tw.applied) || [], pendingReboot: true });
       toast('Привязка применена. Перезагрузи ПК, чтобы прерывания переехали.');
     } catch (err) { toast('Ошибка: ' + err); }
     C.busy = ''; render();
   }
   if (act === 'cores-reset') {
     C.busy = 'apply'; render();
-    try { await call('tweaks', { action: 'cores-reset', ids: [] }); C.saved = null; C.irq = null; C.mode = 'auto'; toast('Привязка сброшена. Перезагрузи ПК.'); } catch (err) { toast('Ошибка: ' + err); }
+    try { const rr = await call('tweaks', { action: 'cores-reset', ids: [] }); S.tw = rr; C.saved = null; C.irq = null; C.mode = 'auto'; toast('Привязка сброшена. Перезагрузи ПК.'); } catch (err) { toast('Ошибка: ' + err); }
     C.busy = ''; render();
   }
   if (act === 'rescan') rescan();
+  if (act === 'status-reload') { S.twErr = null; render(); await loadStatus(); render(); }
+  if (act === 'reboot') {
+    if (!confirm('Перезагрузить компьютер через 5 секунд? Сохрани всё открытое.')) return;
+    try { if (TAURI) await TAURI.invoke('reboot'); toast('Перезагрузка через 5 секунд…'); } catch (err) { toast('Не вышло перезагрузить: ' + err); }
+  }
   if (act === 'recommended') { TWEAKS.concat(BG).forEach((x) => { if (x.rec && !(S.tw && S.tw.applied.includes(x.id))) S.sel.add(x.id); }); render(); }
   if (act === 'apply') {
     const ids = [...S.sel];
@@ -353,7 +373,8 @@ document.addEventListener('click', async (e) => {
       S.busyText = `Применяю ${ids.length} ${plural(ids.length, 'пункт', 'пункта', 'пунктов')}…`; render();
       const r = await call('tweaks', { action: 'apply', ids });
       S.tw = r; S.sel.clear();
-      toast(`Применено: ${r.ok.length}. Перезагрузи ПК, чтобы всё вступило в силу.`);
+      const failed = ids.length - r.ok.length;
+      toast(failed ? `Применено: ${r.ok.length}, не вышло: ${failed}. Подробности в C:\\Frametime\\log.txt` : `Применено: ${r.ok.length}. Осталось перезагрузить ПК.`);
     } catch (err) { toast('Ошибка: ' + err); }
     S.busy = false; S.busyText = ''; render();
   }
