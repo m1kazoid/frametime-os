@@ -1,0 +1,79 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// PowerShell scripts are compiled into the exe and written to %TEMP%\frametime before each run.
+fn script_body(name: &str) -> Option<&'static str> {
+    match name {
+        "scan" => Some(include_str!("../scripts/scan.ps1")),
+        "tweaks" => Some(include_str!("../scripts/tweaks.ps1")),
+        _ => None,
+    }
+}
+
+fn run_script(name: &str, args: &[String]) -> Result<String, String> {
+    let body = script_body(name).ok_or_else(|| format!("unknown script {name}"))?;
+    let dir: PathBuf = std::env::temp_dir().join("frametime");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.ps1"));
+    // Windows PowerShell 5.1 reads scripts as ANSI unless they start with a UTF-8 BOM.
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(body.as_bytes());
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&path)
+        .args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    let out = cmd.output().map_err(|e| format!("powershell: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() && stdout.is_empty() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    // Scripts print exactly one JSON line last; take it so stray warnings don't break parsing.
+    let json = stdout
+        .lines()
+        .rev()
+        .find(|l| l.trim_start().starts_with('{') || l.trim_start().starts_with('['))
+        .unwrap_or(&stdout)
+        .to_string();
+    Ok(json)
+}
+
+async fn run_async(name: &'static str, args: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || run_script(name, &args))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn scan() -> Result<String, String> {
+    run_async("scan", vec![]).await
+}
+
+#[tauri::command]
+async fn tweaks(action: String, ids: Vec<String>) -> Result<String, String> {
+    let action = match action.as_str() {
+        "apply" | "revert" | "status" => action,
+        _ => return Err("bad action".into()),
+    };
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .collect();
+    run_async("tweaks", vec!["-Action".into(), action, "-Ids".into(), ids.join(",")]).await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![scan, tweaks])
+        .run(tauri::generate_context!())
+        .expect("error while running Frametime OS");
+}
