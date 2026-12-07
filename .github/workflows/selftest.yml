@@ -15,13 +15,17 @@ jobs:
             @{ f = 'scan.ps1'; a = @() },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') },
             @{ f = 'tweaks.ps1'; a = @('-Action','cores-info') },
-            @{ f = 'tweaks.ps1'; a = @('-Action','cores-bench') }
+            @{ f = 'tweaks.ps1'; a = @('-Action','cores-bench') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','apply','-Ids','bg-bing,mouse,bg-split') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','status') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','revert') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','status') }
           )) {
             Write-Host "===== $($t.f) $($t.a -join ' ')"
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $p = Start-Process powershell -ArgumentList (@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$s\$($t.f)") + $t.a) -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
             if (-not $p.WaitForExit(90000)) { Write-Host "TIMEOUT after 90s"; $p.Kill() }
             Write-Host "took $([math]::Round($sw.Elapsed.TotalSeconds,1)) s, exit $($p.ExitCode)"
-            Get-Content out.txt -Tail 3; Get-Content err.txt -Tail 15
+            (Get-Content out.txt -Tail 1) -replace '"logs":\[[^\]]*\],','' | ForEach-Object { $_.Substring(0, [math]::Min(700, $_.Length)) }; Get-Content err.txt -Tail 15
           }
           Get-Content C:\Frametime\log.txt -ErrorAction SilentlyContinue | Select-Object -Last 20

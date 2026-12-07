@@ -8,7 +8,7 @@ $StateFile = Join-Path $Root 'state.json'
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 $script:Logs = New-Object System.Collections.ArrayList
 function Log([string]$m) { [void]$script:Logs.Add($m); Add-Content -Path (Join-Path $Root 'log.txt') -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $m" -Encoding UTF8 }
-function New-List { return (New-Object System.Collections.ArrayList) }
+function New-List { return ,(New-Object System.Collections.ArrayList) }
 
 $MirrorKey = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Frametime'
 function Read-StateFile([string]$f) {

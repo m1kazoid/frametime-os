@@ -270,7 +270,9 @@ function viewCores() {
 }
 
 async function loadCores() {
-  try { const r = await call('tweaks', { action: 'cores-info', ids: [] }); C.info = r.extra; C.saved = r.extra.saved || null; if (C.saved && C.saved.mode) C.mode = C.saved.mode; if (C.saved && C.saved.irqCore != null) C.irq = C.saved.irqCore; C.err = null; }
+  try { const r = await call('tweaks', { action: 'cores-info', ids: [] });
+    if (!r.extra || !r.extra.cores || !r.extra.cores.length) throw new Error('Windows не вернула список ядер. ' + ((r.logs || []).join(' ') || ''));
+    C.info = r.extra; C.saved = r.extra.saved || null; if (C.saved && C.saved.mode) C.mode = C.saved.mode; if (C.saved && C.saved.irqCore != null) C.irq = C.saved.irqCore; C.err = null; }
   catch (e) { C.err = String(e); }
   C.busy = ''; if (S.page === 'cores') render();
 }
@@ -296,7 +298,8 @@ function render() {
   document.getElementById('navBottom').innerHTML = NAV_BOTTOM.map(([id, t, ic]) => `<a class="${S.page === id ? 'on' : ''}" data-go="${id}">${icon(ic)}${t}</a>`).join('');
   const v = document.getElementById('view');
   const top = v.scrollTop;
-  v.innerHTML = VIEWS[S.page]();
+  try { v.innerHTML = VIEWS[S.page](); }
+  catch (e) { v.innerHTML = `<div class="glass soon"><h2>Экран не отрисовался</h2><p class="muted small">${esc(String(e && e.message || e))}</p><button class="btn" data-go="home">На главную</button></div>`; }
   v.scrollTop = top;
 }
 
