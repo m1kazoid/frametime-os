@@ -9,7 +9,8 @@ jobs:
       - name: Run scripts with timing
         shell: powershell
         run: |
-          $s = 'src-tauri\scripts'
+          $s = "$env:TEMP\ftst"; New-Item -ItemType Directory -Force $s | Out-Null
+          foreach ($f in 'scan.ps1','tweaks.ps1') { $t = [IO.File]::ReadAllText("src-tauri\scripts\$f", [Text.Encoding]::UTF8); [IO.File]::WriteAllText("$s\$f", $t, (New-Object Text.UTF8Encoding($true))) }
           foreach ($t in @(
             @{ f = 'scan.ps1'; a = @() },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') },
