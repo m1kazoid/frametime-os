@@ -58,6 +58,46 @@ public static class Topo {
         } finally { Marshal.FreeHGlobal(buf); }
     }
 }
+
+public static class Disp {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICE {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields, dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string dev, int i, ref DISPLAY_DEVICE dd, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+    // name|width|height|hz|primary|adapter for every display attached to the desktop
+    public static string[] List() {
+        var res = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < 16; i++) {
+            DISPLAY_DEVICE dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
+            if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+            if ((dd.StateFlags & 1) == 0) continue;
+            DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(dm);
+            if (!EnumDisplaySettings(dd.DeviceName, -1, ref dm)) continue;
+            DISPLAY_DEVICE mon = new DISPLAY_DEVICE(); mon.cb = Marshal.SizeOf(mon);
+            string name = EnumDisplayDevices(dd.DeviceName, 0, ref mon, 0) ? mon.DeviceString : "";
+            res.Add(name + "|" + dm.dmPelsWidth + "|" + dm.dmPelsHeight + "|" + dm.dmDisplayFrequency + "|" + ((dd.StateFlags & 4) != 0) + "|" + dd.DeviceString);
+        }
+        return res.ToArray();
+    }
+}
 '@
 
 $s = [ordered]@{}
@@ -86,6 +126,23 @@ $s.gpu = if ($g) { $g.Name } else { '' }
 $s.gpuDriver = if ($g) { $g.DriverVersion } else { '' }
 $s.hz = 0; $s.resX = 0; $s.resY = 0
 foreach ($v in $gpus) { if ($v.CurrentRefreshRate -gt $s.hz) { $s.hz = [int]$v.CurrentRefreshRate; $s.resX = [int]$v.CurrentHorizontalResolution; $s.resY = [int]$v.CurrentVerticalResolution } }
+# every monitor, not only the first adapter's mode
+$wmiNames = @()
+try { $wmiNames = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction Stop | ForEach-Object { (($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join '').Trim() }) } catch { }
+$s.monitors = @()
+try {
+    $raw = @([Disp]::List())
+    $i = 0
+    $s.monitors = @($raw | ForEach-Object {
+        $p = $_ -split '\|'
+        $n = $p[0]
+        if (($n -eq '' -or $n -match 'Generic|PnP|Универсальный') -and $wmiNames.Count -eq $raw.Count -and $wmiNames[$i]) { $n = $wmiNames[$i] }
+        $i++
+        [ordered]@{ name = $n; w = [int]$p[1]; h = [int]$p[2]; hz = [int]$p[3]; primary = ($p[4] -eq 'True'); gpu = $p[5] }
+    })
+} catch { }
+if ($s.monitors.Count -gt 0) { $pm = @($s.monitors | Where-Object { $_.primary }) + @($s.monitors) | Select-Object -First 1; $s.hz = $pm.hz; $s.resX = $pm.w; $s.resY = $pm.h }
+
 $s.vramMB = $null; $s.rebar = $null; $s.nvDriver = $null
 $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if ($smi -and $s.gpu -match 'NVIDIA') {

@@ -1,7 +1,8 @@
 'use strict';
 
 const TAURI = window.__TAURI__ && window.__TAURI__.core;
-const S = { page: 'home', scan: null, scanErr: null, tw: null, sel: new Set(), busy: false, tab: 'ram', info: null };
+const S = { page: 'home', scan: null, scanErr: null, tw: null, sel: new Set(), busy: false, busyText: '', tab: 'ram', info: null };
+const C = { info: null, err: null, scores: null, mode: 'auto', irq: null, busy: '', exes: 'cs2.exe' };
 
 // ---------- backend ----------
 async function call(cmd, args) {
@@ -15,7 +16,10 @@ async function call(cmd, args) {
     gpu: 'NVIDIA GeForce RTX 4070 SUPER', gpuDriver: '32.0.15.9144', nvDriver: '591.44', vramMB: 12282, rebar: true, hz: 240, resX: 1920, resY: 1080,
     ramSticks: 2, ramGB: 32, ramPart: 'F5-6000J3038F16G', ramMaker: 'G Skill Intl', ramSpeed: 6000, ramType: 'DDR5', board: 'ASUS TUF GAMING B650-PLUS', biosVer: '3024', biosDate: '2025-08-14',
     build: 26200, winVer: '25H2', edition: 'Professional', winName: 'Windows 11', vbs: true, hags: true, gameMode: true, gameDvr: true, mouseAccel: true, powerPlan: 'Сбалансированная',
-    processes: 162, svchost: 78, services: 121, ramUsedGB: 3.1, cFreeGB: 240, cFreePct: 52, amdChipset: '6.10.17.152', amdPpm: true, amdVcache: false, pcName: 'ARTEM-PC' };
+    processes: 162, svchost: 78, services: 121, ramUsedGB: 3.1, cFreeGB: 240, cFreePct: 52, amdChipset: '6.10.17.152', amdPpm: true, amdVcache: false, pcName: 'ARTEM-PC',
+    monitors: [{ name: 'XL2546K', w: 1920, h: 1080, hz: 240, primary: true }, { name: 'LG 24MK430H', w: 1920, h: 1080, hz: 60, primary: false }] };
+  if (cmd === 'tweaks' && args.action === 'cores-info') return { applied: [], regCount: 0, extra: { hybrid: false, ccds: [{ l3mb: 32 }], cores: [0, 1, 2, 3, 4, 5].map((i) => ({ index: i, logical: [2 * i, 2 * i + 1], ccd: 0, kind: '' })) } };
+  if (cmd === 'tweaks' && args.action === 'cores-bench') { await new Promise((r) => setTimeout(r, 1500)); return { applied: [], regCount: 0, extra: { scores: [512.4, 507.8, 504.1, 510.2, 496.6, 502.3] } }; }
   return { ok: (args && args.ids) || [], applied: [], regCount: 0, tasks: 0, power: null, logs: [] };
 }
 
@@ -41,7 +45,9 @@ function checks(s) {
   add(!s.mouseAccel, 'warn', 'Акселерация мыши', s.mouseAccel ? 'Включена.' : 'Выключена.', 'Для шутеров выключить, вкладка Windows.');
   add(s.processes <= 100, 'info', 'Фоновые процессы', `${s.processes} процессов, svchost: ${s.svchost}.`, 'Вкладка Windows → фоновые процессы, цель около 70.');
   if (s.rebar !== null && s.rebar !== undefined) add(s.rebar, 'warn', 'Resizable BAR', s.rebar ? 'Включён.' : 'Выключен.', 'BIOS: CSM выкл, Above 4G Decoding вкл, Re-Size BAR вкл.');
-  if (s.hz) add(s.hz > 60, 'bad', 'Частота монитора', `${s.resX}×${s.resY}, ${s.hz} Гц.`, 'Параметры → Дисплей → Расширенные параметры → частота обновления.');
+  const mons = (s.monitors && s.monitors.length) ? s.monitors : (s.hz ? [{ name: 'Монитор', w: s.resX, h: s.resY, hz: s.hz, primary: true }] : []);
+  const slow = mons.filter((m) => m.hz <= 60);
+  if (mons.length) add(!slow.length, 'warn', mons.length > 1 ? `Мониторы (${mons.length})` : 'Частота монитора', mons.map((m) => `${m.name || 'Монитор'}: ${m.w}×${m.h}, ${m.hz} Гц${m.primary ? ' (основной)' : ''}`).join('; ') + '.', slow.length ? 'Если монитор умеет больше 60 Гц: Параметры → Дисплей → Расширенные параметры дисплея → частота обновления. Второй монитор на 60 Гц не страшен.' : '');
   if (ryzen) add(!!s.amdChipset, 'bad', 'Драйвер чипсета AMD', s.amdChipset ? `Версия ${s.amdChipset}.` : 'Не найден.', 'Скачай AMD Chipset Software с amd.com.');
   if (s.x3d) add(!!s.amdVcache, 'bad', '3D V-Cache Optimizer', s.amdVcache ? 'Есть.' : 'Нет драйвера, игра может уйти не на тот чиплет.', 'Переустанови драйвер чипсета AMD или используй вкладку Ядра.');
   if (nv && +(nv[1] + nv[2]) >= 40) add(!!s.hags, 'info', 'HAGS', s.hags ? 'Включён.' : 'Выключен.', 'Нужен для Frame Generation. Вкладка Windows.');
@@ -104,7 +110,7 @@ function viewHome() {
     <span><b>GPU</b>${esc((s.gpu || '').replace('NVIDIA GeForce ', ''))}${s.rebar ? ' · ReBAR' : ''}${s.nvDriver ? ' · ' + esc(s.nvDriver) : ''}</span>
     <span><b>RAM</b>${s.ramGB} ГБ ${esc(s.ramType)}-${s.ramSpeed} · ${esc(s.ramPart)}</span>
     <span><b>Плата</b>${esc(s.board)} · BIOS ${esc(s.biosVer)}</span>
-    <span><b>Экран</b>${s.resX}×${s.resY} · ${s.hz} Гц</span>
+    ${((s.monitors && s.monitors.length) ? s.monitors : [{ name: '', w: s.resX, h: s.resY, hz: s.hz }]).map((m, i) => `<span><b>${i ? 'Экран ' + (i + 1) : 'Экран'}</b>${esc(m.name ? m.name + ' · ' : '')}${m.w}×${m.h} · ${m.hz} Гц</span>`).join('')}
     <span><b>ОС</b>${esc(s.winName)} ${esc(s.winVer || '')} · ${s.build}</span>
   </section>`;
 }
@@ -124,7 +130,7 @@ function viewWindows() {
     <section class="glass card" style="flex:1 1 420px;min-width:0;padding-bottom:10px"><h2>Твики</h2>${TWEAKS.map(swRow).join('')}</section>
     <section class="glass card" style="flex:1 1 420px;min-width:0;padding-bottom:10px"><h2>Фоновые процессы</h2>${BG.map(swRow).join('')}</section>
   </div>
-  <div class="glass bar"><span>${n ? `Отмечено: <b class="mono">${n}</b>. После применения нужна перезагрузка.` : 'Отметь, что применить.'}</span>
+  <div class="glass bar"><span style="display:flex;align-items:center;gap:12px">${S.busy ? `<span class="spinner" style="width:20px;height:20px;border-width:2px"></span>${esc(S.busyText)}` : n ? `Отмечено: <b class="mono">${n}</b>. После применения нужна перезагрузка.` : 'Отметь, что применить.'}</span>
     <div style="display:flex;gap:10px"><button class="btn" data-act="recommended" ${S.busy ? 'disabled' : ''}>Отметить рекомендуемое</button><button class="btn primary" data-act="apply" ${!n || S.busy ? 'disabled' : ''}>${S.busy ? 'Применяю…' : 'Применить'}</button></div></div>`;
 }
 
@@ -172,6 +178,101 @@ function viewTuning() {
   ${body}`;
 }
 
+
+// ---------- cores ----------
+function corePlan() {
+  const info = C.info; const cores = info.cores; const sc = C.scores;
+  const all = cores.map((c) => c.index);
+  const weakest = (idx) => { idx = idx.slice(); if (sc) return idx.sort((a, b) => sc[a] - sc[b])[0]; const nz = idx.filter((i) => i !== 0); return nz.length ? nz[nz.length - 1] : idx[idx.length - 1]; };
+  const ccdCount = info.ccds.length;
+  const mb = info.ccds.map((c) => c.l3mb);
+  const x3d = ccdCount > 1 && Math.max(...mb) >= 1.5 * Math.min(...mb);
+  let game, irq, mode, why;
+  if (info.hybrid) {
+    const P = cores.filter((c) => c.kind === 'P').map((c) => c.index), E = cores.filter((c) => c.kind === 'E').map((c) => c.index);
+    game = P; irq = weakest(E.length ? E : all); mode = 'Intel P/E'; why = 'Игра на P-ядрах, прерывания на E-ядре.';
+  } else if (ccdCount > 1) {
+    let g = 0;
+    if (x3d) g = mb.indexOf(Math.max(...mb));
+    else if (sc) { let best = -1; info.ccds.forEach((_, k) => { const ids = cores.filter((c) => c.ccd === k).map((c) => c.index); const avg = ids.reduce((a, i) => a + sc[i], 0) / ids.length; if (avg > best) { best = avg; g = k; } }); }
+    game = cores.filter((c) => c.ccd === g).map((c) => c.index);
+    irq = weakest(all.filter((i) => !game.includes(i)));
+    mode = x3d ? '2 чиплета, X3D' : '2 чиплета';
+    why = x3d ? `Игра на CCD${g} с 3D V-Cache, прерывания на втором чиплете.` : `Игра на одном чиплете (CCD${g}), прерывания на другом.`;
+  } else {
+    irq = weakest(all); game = all.filter((i) => i !== irq); mode = 'Один чиплет';
+    why = all.length <= 6 ? 'Игре все ядра, кроме ядра прерываний. На 6 ядрах сравни с режимом «Все ядра» в замере.' : 'Игре все ядра, кроме самого слабого: на нём прерывания.';
+  }
+  if (C.irq !== null) { irq = C.irq; game = game.filter((i) => i !== irq); }
+  if (C.mode === 'all') game = all.slice();
+  if (C.mode === 'none') game = [];
+  return { game, irq, mode, why, x3d };
+}
+
+function viewCores() {
+  if (!C.info) {
+    if (C.err) return `<div class="glass soon"><h2>Не удалось прочитать ядра</h2><p class="muted small">${esc(C.err)}</p><button class="btn" data-act="cores-load">Ещё раз</button></div>`;
+    if (!C.busy) { C.busy = 'load'; loadCores(); }
+    return `<div class="glass soon" style="display:flex;flex-direction:column;align-items:center;gap:14px"><div class="spinner"></div><div class="muted">Читаю раскладку ядер…</div></div>`;
+  }
+  const info = C.info; const p = corePlan(); const sc = C.scores;
+  const order = sc ? sc.map((v, i) => i).sort((a, b) => sc[b] - sc[a]) : null;
+  const rank = {}; if (order) order.forEach((i, k) => { rank[i] = k + 1; });
+  const max = sc ? Math.max(...sc) : 1;
+  const tile = (c) => {
+    const isIrq = c.index === p.irq, isGame = p.game.includes(c.index);
+    const cls = isGame && isIrq ? 'game irq' : isGame ? 'game' : isIrq ? 'irq' : '';
+    const role = isGame && isIrq ? 'игра и прерывания' : isGame ? 'игра' : isIrq ? 'видеокарта и USB' : 'свободно';
+    const pct = sc ? Math.max(8, Math.round(Math.pow(sc[c.index] / max, 10) * 100)) : 0;
+    return `<button class="core ${cls}" data-core="${c.index}" aria-label="Ядро ${c.index}, ${role}. Отдать под прерывания">
+      <div class="ch"><span>Ядро ${c.index}${c.kind ? ' · ' + c.kind : ''}</span>${sc ? `<span class="rk mono">#${rank[c.index]}</span>` : ''}</div>
+      ${sc ? `<div class="cb"><div style="width:${pct}%"></div></div>` : `<div class="muted small mono" style="margin:6px 0">потоки ${c.logical.join(', ')}</div>`}
+      <div class="cr">${role}</div></button>`;
+  };
+  const chips = info.ccds.map((ccd, k) => {
+    const list = info.cores.filter((c) => c.ccd === k);
+    const cols = list.length > 6 ? 4 : 3;
+    const half = Math.ceil(list.length / 2);
+    const label = info.ccds.length > 1 ? `CCD${k} · L3 ${ccd.l3mb} МБ${p.x3d && ccd.l3mb === Math.max(...info.ccds.map((x) => x.l3mb)) ? ' · 3D V-Cache' : ''}` : `L3 ${ccd.l3mb} МБ · общий`;
+    const l3 = `<div class="l3 mono">${label}</div>`;
+    return `<div class="chip-frame"><div class="die"><div class="dh mono"><span>${esc((S.scan && S.scan.cpu || '').replace(/ \d+-Core Processor/, '').toUpperCase())}</span><span>${info.ccds.length > 1 ? 'CCD' + k : ''}</span></div>
+      <div class="cgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${list.slice(0, half).map(tile).join('')}${l3}${list.slice(half).map(tile).join('')}</div></div></div>`;
+  }).join('');
+  const spread = sc ? (100 * (1 - Math.min(...sc) / max)).toFixed(1) : null;
+  const modes = [['auto', 'Авто', p.mode + '. ' + p.why], ['all', 'Все ядра', 'Игра везде, двигаем только прерывания'], ['none', 'Не трогать игру', 'Пусть решает Windows, прерывания всё равно переносим']];
+  const irqCore = info.cores[p.irq];
+  const saved = C.saved;
+  return `
+  <header class="head" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px"><div><h1>Ядра</h1><p class="lead">Игре свои ядра, видеокарте и USB отдельное. Нажми на ядро, чтобы отдать его под прерывания.</p></div>
+    <button class="btn" data-act="cores-bench" ${C.busy ? 'disabled' : ''}>${C.busy === 'bench' ? 'Тестирую, ~20 с…' : sc ? 'Тест ядер заново' : 'Тест ядер'}</button></header>
+  <div class="row" style="align-items:stretch">
+    <section class="glass card" style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column;align-items:center;gap:20px">
+      <div class="legend"><span><i style="background:#fff"></i>Игра</span><span><i class="hatch"></i>Прерывания</span><span><i style="background:rgba(255,255,255,.14)"></i>Свободно</span></div>
+      ${chips}
+      <p class="muted small" style="margin:0;max-width:560px;text-align:center;font-size:13px;line-height:1.5">${sc ? `Лучшее ядро быстрее худшего на ${spread}%. ${p.x3d ? 'На X3D частотный чиплет в тесте всегда быстрее, но для игр Авто всё равно берёт чиплет с кэшем.' : ''}` : 'Сделай тест ядер: он найдёт лучшие и самое слабое ядро. Без теста под прерывания берётся последнее.'}</p>
+    </section>
+    <aside style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:20px">
+      <section class="glass card"><h2 style="margin-bottom:14px">Где живёт игра</h2><div style="display:flex;flex-direction:column;gap:10px">
+        ${modes.map(([id, t, d]) => `<button class="mode ${C.mode === id ? 'on' : ''}" data-mode="${id}"><span class="radio"><span></span></span><span style="display:flex;flex-direction:column;gap:3px;text-align:left"><span style="font-size:15px;font-weight:600">${t}</span><span class="muted small">${esc(d)}</span></span></button>`).join('')}</div></section>
+      <section class="glass card"><h2 style="margin-bottom:6px">Прерывания на ядро ${p.irq}</h2>
+        <div class="tw"><div class="t">Видеокарта</div><span class="mono" style="margin-left:auto">поток ${irqCore.logical[0]}</span></div>
+        <div class="tw"><div class="t">USB (мышь и клава)</div><span class="mono" style="margin-left:auto">поток ${irqCore.logical[irqCore.logical.length - 1]}</span></div>
+        <label class="muted small" style="display:block;margin:12px 0 6px" for="exes">Процессы игр через запятую</label>
+        <input id="exes" class="inp mono" value="${esc(C.exes)}" spellcheck="false">
+        <button class="btn primary" style="width:100%;margin-top:14px" data-act="cores-apply" ${C.busy ? 'disabled' : ''}>${C.busy === 'apply' ? 'Применяю…' : 'Применить'}</button>
+        ${saved ? `<button class="btn" style="width:100%;margin-top:10px" data-act="cores-reset" ${C.busy ? 'disabled' : ''}>Сбросить привязку</button>` : ''}
+        <p class="muted small" style="margin:10px 0 0">${saved ? 'Сейчас применено: прерывания на ядре ' + esc(saved.irqCore) + ', режим «' + esc({ auto: 'Авто', all: 'Все ядра', none: 'Не трогать' }[saved.mode] || saved.mode) + '». ' : ''}Прерывания включатся после перезагрузки.</p>
+      </section>
+    </aside>
+  </div>`;
+}
+
+async function loadCores() {
+  try { const r = await call('tweaks', { action: 'cores-info', ids: [] }); C.info = r.extra; C.saved = r.extra.saved || null; if (C.saved && C.saved.mode) C.mode = C.saved.mode; if (C.saved && C.saved.irqCore != null) C.irq = C.saved.irqCore; C.err = null; }
+  catch (e) { C.err = String(e); }
+  C.busy = ''; if (S.page === 'cores') render();
+}
+
 function viewSoon(title, text, items) {
   return `<header class="head"><h1>${title}</h1><p class="lead">${text}</p></header>
   <section class="glass card"><h2 style="margin-bottom:12px">Будет в следующей версии</h2>${items.map((i) => `<div class="tw"><div class="t">${esc(i)}</div></div>`).join('')}</section>`;
@@ -183,7 +284,7 @@ const VIEWS = {
   rollback: viewRollback,
   tuning: viewTuning,
   bench: () => viewSoon('Замер FPS', 'Запись времени каждого кадра через PresentMon, средний FPS, 1% и 0.1% low, сравнение до и после.', ['Запуск CS2 на карте-бенчмарке', 'Замер 60 с, 2 мин или 5 мин с разогревом', 'График времени кадра', 'Стоковая Windows против Frametime: фон процессора, память после загрузки, FPS', 'История замеров']),
-  cores: () => viewSoon('Ядра', 'Тест ядер, раскладка по чиплетам, прерывания видеокарты и USB на отдельное ядро, привязка игры.', ['Чип с ядрами и ролями', 'Авто-схема для одного чиплета, X3D и Intel P/E', 'Привязка CS2 фоновой задачей']),
+  cores: viewCores,
   wallpapers: () => viewSoon('Обои', 'Живые обои в стиле Frametime и медиатека своих картинок.', ['Стекло, Графит, Туман с переливом', 'Свой цвет через RGB', 'Название Frametime OS по центру', 'Пауза анимации во время игры'])
 };
 
@@ -207,29 +308,60 @@ async function loadStatus() {
 }
 
 document.addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-go],[data-act],[data-sw],[data-tab],[data-info]');
+  const el = e.target.closest('[data-go],[data-act],[data-sw],[data-tab],[data-info],[data-core],[data-mode]');
   if (!el || el.disabled) return;
   if (el.dataset.go) { S.page = el.dataset.go; document.getElementById('view').scrollTop = 0; render(); return; }
   if (el.dataset.tab) { S.tab = el.dataset.tab; S.info = null; render(); return; }
   if (el.dataset.info) { S.info = el.dataset.info; render(); return; }
+  if (el.dataset.core) { C.irq = +el.dataset.core; render(); return; }
+  if (el.dataset.mode) { C.mode = el.dataset.mode; render(); return; }
   if (el.dataset.sw) { const id = el.dataset.sw; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
   const act = el.dataset.act;
+  if (act === 'cores-load') { C.err = null; C.busy = ''; render(); }
+  if (act === 'cores-bench') {
+    C.busy = 'bench'; render();
+    try { const r = await call('tweaks', { action: 'cores-bench', ids: [] }); C.scores = r.extra.scores; } catch (err) { toast('Ошибка теста: ' + err); }
+    C.busy = ''; render();
+  }
+  if (act === 'cores-apply') {
+    const p = corePlan(); const cores = C.info.cores; const irqC = cores[p.irq];
+    const inp = document.getElementById('exes'); C.exes = inp ? inp.value : C.exes;
+    const plan = { irqCore: p.irq, mode: C.mode, gpu: [irqC.logical[0]], usb: [irqC.logical[irqC.logical.length - 1]],
+      game: [].concat(...p.game.map((i) => cores[i].logical)), exes: C.exes.split(/[,;\s]+/).filter(Boolean).map((x) => x.replace(/\.exe$/i, '')) };
+    C.busy = 'apply'; render();
+    try {
+      let r;
+      if (TAURI) r = JSON.parse(await TAURI.invoke('cores_apply', { plan: JSON.stringify(plan) })); else r = { cores: plan, applied: [], regCount: 0 };
+      C.saved = r.cores; S.tw = Object.assign(S.tw || {}, { regCount: r.regCount, applied: r.applied || (S.tw && S.tw.applied) || [] });
+      toast('Привязка применена. Перезагрузи ПК, чтобы прерывания переехали.');
+    } catch (err) { toast('Ошибка: ' + err); }
+    C.busy = ''; render();
+  }
+  if (act === 'cores-reset') {
+    C.busy = 'apply'; render();
+    try { await call('tweaks', { action: 'cores-reset', ids: [] }); C.saved = null; C.irq = null; C.mode = 'auto'; toast('Привязка сброшена. Перезагрузи ПК.'); } catch (err) { toast('Ошибка: ' + err); }
+    C.busy = ''; render();
+  }
   if (act === 'rescan') rescan();
   if (act === 'recommended') { TWEAKS.concat(BG).forEach((x) => { if (x.rec && !(S.tw && S.tw.applied.includes(x.id))) S.sel.add(x.id); }); render(); }
   if (act === 'apply') {
-    S.busy = true; render();
+    const ids = [...S.sel];
+    S.busy = true;
     try {
-      const r = await call('tweaks', { action: 'apply', ids: [...S.sel] });
+      S.busyText = 'Создаю точку восстановления, это раз в день и до минуты…'; render();
+      await call('tweaks', { action: 'restore', ids: [] });
+      S.busyText = `Применяю ${ids.length} ${plural(ids.length, 'пункт', 'пункта', 'пунктов')}…`; render();
+      const r = await call('tweaks', { action: 'apply', ids });
       S.tw = r; S.sel.clear();
       toast(`Применено: ${r.ok.length}. Перезагрузи ПК, чтобы всё вступило в силу.`);
     } catch (err) { toast('Ошибка: ' + err); }
-    S.busy = false; render();
+    S.busy = false; S.busyText = ''; render();
   }
   if (act === 'revert') {
     if (!confirm('Вернуть всё, что менял Frametime?')) return;
-    S.busy = true; render();
-    try { S.tw = await call('tweaks', { action: 'revert', ids: [] }); toast('Откат готов. Перезагрузи ПК.'); } catch (err) { toast('Ошибка: ' + err); }
-    S.busy = false; render();
+    S.busy = true; S.busyText = 'Возвращаю старые значения…'; render();
+    try { S.tw = await call('tweaks', { action: 'revert', ids: [] }); C.info = null; toast('Откат готов. Перезагрузи ПК.'); } catch (err) { toast('Ошибка: ' + err); }
+    S.busy = false; S.busyText = ''; render();
   }
 });
 

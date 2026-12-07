@@ -61,7 +61,7 @@ async fn scan() -> Result<String, String> {
 #[tauri::command]
 async fn tweaks(action: String, ids: Vec<String>) -> Result<String, String> {
     let action = match action.as_str() {
-        "apply" | "revert" | "status" => action,
+        "apply" | "revert" | "status" | "restore" | "cores-info" | "cores-bench" | "cores-reset" => action,
         _ => return Err("bad action".into()),
     };
     let ids: Vec<String> = ids
@@ -71,9 +71,16 @@ async fn tweaks(action: String, ids: Vec<String>) -> Result<String, String> {
     run_async("tweaks", vec!["-Action".into(), action, "-Ids".into(), ids.join(",")]).await
 }
 
+/// Core / interrupt affinity plan from the UI. Sent hex-encoded so quotes survive the command line.
+#[tauri::command]
+async fn cores_apply(plan: String) -> Result<String, String> {
+    let hex: String = plan.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    run_async("tweaks", vec!["-Action".into(), "cores-apply".into(), "-Arg".into(), hex]).await
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![scan, tweaks])
+        .invoke_handler(tauri::generate_handler![scan, tweaks, cores_apply])
         .run(tauri::generate_context!())
         .expect("error while running Frametime OS");
 }

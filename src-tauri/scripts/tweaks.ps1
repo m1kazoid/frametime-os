@@ -1,5 +1,5 @@
 # Frametime OS: Windows tweaks with full backup. Prints one JSON line.
-param([string]$Action = 'status', [string]$Ids = '')
+param([string]$Action = 'status', [string]$Ids = '', [string]$Arg = '')
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -11,7 +11,7 @@ function Log([string]$m) { [void]$script:Logs.Add($m); Add-Content -Path (Join-P
 function New-List { return (New-Object System.Collections.ArrayList) }
 
 function Load-State {
-    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; Hib = $false; AffinityTask = $false; RestorePoint = $false }
+    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; RestoreDate = ''; Cores = $null; Hib = $false; AffinityTask = $false; RestorePoint = $false }
     if (Test-Path $StateFile) {
         try {
             $j = Get-Content $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -19,11 +19,13 @@ function Load-State {
             $s.Power = $j.Power
             $s.Hib = [bool]$j.Hib
             $s.AffinityTask = [bool]$j.AffinityTask
+            $s.RestoreDate = [string]$j.RestoreDate
+            $s.Cores = $j.Cores
         } catch { }
     }
     return $s
 }
-function Save-State { $State | ConvertTo-Json -Depth 6 | Set-Content -Path $StateFile -Encoding UTF8 }
+function Save-State { $State | ConvertTo-Json -Depth 8 | Set-Content -Path $StateFile -Encoding UTF8 }
 $State = Load-State
 
 # ---------------------------------------------------------------------------------------------
@@ -35,8 +37,12 @@ function Conv-Path([string]$p) {
     return $p
 }
 
+$script:RegIndex = @{}
+foreach ($r in $State.Reg) { $script:RegIndex["$($r.Path)|$($r.Name)"] = $true }
 function Backup-Reg([string]$path, [string]$name) {
-    foreach ($r in $State.Reg) { if ($r.Path -eq $path -and $r.Name -eq $name) { return } }
+    $key = "$path|$name"
+    if ($script:RegIndex.ContainsKey($key)) { return }
+    $script:RegIndex[$key] = $true
     $existed = $false; $kind = $null; $val = $null
     try {
         $key = Get-Item -LiteralPath (Conv-Path $path) -ErrorAction Stop
@@ -97,7 +103,8 @@ function Restore-AllReg {
 }
 
 function Ensure-RestorePoint {
-    if ($script:RestoreDone) { return }
+    $today = (Get-Date).ToString('yyyy-MM-dd')
+    if ($State.RestoreDate -eq $today) { Log 'restore point already created today'; return }
     Log 'Создаю точку восстановления (может занять до минуты)...'
     try {
         Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue
@@ -105,7 +112,7 @@ function Ensure-RestorePoint {
         Checkpoint-Computer -Description "Frametime $(Get-Date -Format 'dd.MM HH:mm')" -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
         Log 'Точка восстановления создана.'
     } catch { Log "Точку восстановления создать не вышло: $($_.Exception.Message). Бэкап в state.json всё равно ведётся." }
-    $script:RestoreDone = $true
+    $State.RestoreDate = $today
 }
 
 function Apply-PowerPlan {
@@ -230,6 +237,157 @@ $BgTweaks = @(
 )
 
 
+# ---------- cores ----------
+function Load-CoreTypes {
+    Add-Type -IgnoreWarnings -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+public class CoreInfo { public ulong Mask; public int Eff; public int Group; }
+public class L3Info { public ulong Mask; public long SizeKB; public int Group; }
+
+// Reads the real CPU topology: which logical CPUs form each physical core (with its
+// efficiency class, P vs E on Intel) and which cores share each L3 cache (one L3 = one CCD on AMD).
+public static class Topo {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetLogicalProcessorInformationEx(int relation, IntPtr buffer, ref int length);
+
+    public static CoreInfo[] Cores = new CoreInfo[0];
+    public static L3Info[] L3 = new L3Info[0];
+
+    public static void Read() {
+        int len = 0;
+        GetLogicalProcessorInformationEx(0xFFFF, IntPtr.Zero, ref len);
+        if (len <= 0) throw new Exception("GetLogicalProcessorInformationEx: no data");
+        IntPtr buf = Marshal.AllocHGlobal(len);
+        try {
+            if (!GetLogicalProcessorInformationEx(0xFFFF, buf, ref len))
+                throw new Exception("GetLogicalProcessorInformationEx failed: " + Marshal.GetLastWin32Error());
+            var cores = new System.Collections.Generic.List<CoreInfo>();
+            var l3 = new System.Collections.Generic.List<L3Info>();
+            int off = 0;
+            while (off < len) {
+                IntPtr p = new IntPtr(buf.ToInt64() + off);
+                int rel = Marshal.ReadInt32(p, 0);
+                int size = Marshal.ReadInt32(p, 4);
+                if (rel == 0) {
+                    // PROCESSOR_RELATIONSHIP: Flags@8, EfficiencyClass@9, GroupMask[0] @32 (Mask) / @40 (Group)
+                    CoreInfo c = new CoreInfo();
+                    c.Eff = Marshal.ReadByte(p, 9);
+                    c.Mask = (ulong)Marshal.ReadInt64(p, 32);
+                    c.Group = Marshal.ReadInt16(p, 40);
+                    cores.Add(c);
+                } else if (rel == 2 && Marshal.ReadByte(p, 8) == 3) {
+                    // CACHE_RELATIONSHIP: Level@8, CacheSize@12, GroupMask @40 (Mask) / @48 (Group)
+                    L3Info l = new L3Info();
+                    l.SizeKB = (long)(uint)Marshal.ReadInt32(p, 12) / 1024;
+                    l.Mask = (ulong)Marshal.ReadInt64(p, 40);
+                    l.Group = Marshal.ReadInt16(p, 48);
+                    l3.Add(l);
+                }
+                if (size <= 0) break;
+                off += size;
+            }
+            Cores = cores.ToArray();
+            L3 = l3.ToArray();
+        } finally { Marshal.FreeHGlobal(buf); }
+    }
+}
+
+public static class SyncBench {
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")] static extern UIntPtr SetThreadAffinityMask(IntPtr h, UIntPtr mask);
+    public static ulong Sink;
+    public static double[] Run(int[] logical, int ms, int passes) {
+        double[] best = new double[logical.Length];
+        UIntPtr old = SetThreadAffinityMask(GetCurrentThread(), new UIntPtr(1UL << logical[0]));
+        Thread.CurrentThread.Priority = ThreadPriority.Highest;
+        Spin(400);
+        for (int p = 0; p < passes; p++) {
+            for (int i = 0; i < logical.Length; i++) {
+                SetThreadAffinityMask(GetCurrentThread(), new UIntPtr(1UL << logical[i]));
+                Thread.Sleep(40); Spin(150);
+                double s = Spin(ms);
+                if (s > best[i]) best[i] = s;
+            }
+        }
+        SetThreadAffinityMask(GetCurrentThread(), old);
+        return best;
+    }
+    static double Spin(int ms) {
+        Stopwatch sw = Stopwatch.StartNew(); ulong x = 88172645463325252UL; long n = 0;
+        while (sw.ElapsedMilliseconds < ms) { for (int k = 0; k < 8192; k++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x *= 0x2545F4914F6CDD1DUL; } n++; }
+        Sink ^= x; return n * 8192.0 / sw.Elapsed.TotalSeconds;
+    }
+}
+'@
+}
+function Bits-Of([uint64]$m) { $r = @(); for ($i = 0; $i -lt 64; $i++) { if ((($m -shr $i) -band 1) -eq 1) { $r += $i } }; return , $r }
+function Get-CoreInfo {
+    [Topo]::Read()
+    $cores = @([Topo]::Cores | Where-Object { $_.Group -eq 0 } | Sort-Object { (Bits-Of $_.Mask)[0] })
+    $l3 = @([Topo]::L3 | Where-Object { $_.Group -eq 0 } | Sort-Object { (Bits-Of $_.Mask)[0] })
+    $effs = @($cores | ForEach-Object { $_.Eff } | Sort-Object -Unique)
+    $hybrid = $effs.Count -gt 1
+    $maxEff = ($effs | Measure-Object -Maximum).Maximum
+    $list = New-List
+    for ($i = 0; $i -lt $cores.Count; $i++) {
+        $c = $cores[$i]; $ccd = 0
+        for ($j = 0; $j -lt $l3.Count; $j++) { if (($l3[$j].Mask -band $c.Mask) -ne 0) { $ccd = $j; break } }
+        [void]$list.Add([ordered]@{ index = $i; logical = (Bits-Of $c.Mask); ccd = $ccd; kind = $(if ($hybrid) { if ($c.Eff -eq $maxEff) { 'P' } else { 'E' } } else { '' }) })
+    }
+    $ccds = @($l3 | ForEach-Object { [ordered]@{ l3mb = [math]::Round($_.SizeKB / 1024) } })
+    return [ordered]@{ cores = @($list); ccds = $ccds; hybrid = $hybrid }
+}
+function Mask-Of($logicalList) { [uint64]$m = 0; foreach ($l in $logicalList) { $m = $m -bor ([uint64]1 -shl $l) }; return $m }
+
+function Set-IrqAffinity($instanceId, [uint64]$mask) {
+    $base = "HKLM\SYSTEM\CurrentControlSet\Enum\$instanceId\Device Parameters\Interrupt Management\Affinity Policy"
+    $bytes = [BitConverter]::GetBytes($mask)
+    $len = 8; while ($len -gt 1 -and $bytes[$len - 1] -eq 0) { $len-- }
+    $trim = New-Object byte[] $len; [Array]::Copy($bytes, $trim, $len)
+    Set-Reg $base 'DevicePolicy' 'DWord' 4
+    Set-Reg $base 'AssignmentSetOverride' 'Binary' $trim
+    if (-not ($State.Irq -contains $instanceId)) { [void]$State.Irq.Add($instanceId) }
+}
+
+function Install-AffinityWatcher([string[]]$exes, [uint64]$mask) {
+    $list = ($exes | ForEach-Object { "'" + ($_ -replace '\.exe$', '') + "'" }) -join ','
+    $script = @"
+# Frametime game affinity watcher. Generated $(Get-Date -Format 'yyyy-MM-dd HH:mm')
+`$names = @($list)
+`$mask = [IntPtr][int64]$mask
+while (`$true) {
+    foreach (`$n in `$names) {
+        Get-Process -Name `$n -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                if (`$_.ProcessorAffinity -ne `$mask) { `$_.ProcessorAffinity = `$mask }
+                if (`$_.PriorityClass -ne 'High') { `$_.PriorityClass = 'High' }
+            } catch { }
+        }
+    }
+    Start-Sleep -Seconds 5
+}
+"@
+    $path = Join-Path $Root 'game-affinity.ps1'
+    Set-Content -Path $path -Value $script -Encoding UTF8
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$path`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -RunLevel Highest -LogonType Interactive
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName 'Frametime Game Affinity' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName 'Frametime Game Affinity'
+    $State.AffinityTask = $true
+}
+
+function Remove-AffinityWatcher {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'game-affinity\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Unregister-ScheduledTask -TaskName 'Frametime Game Affinity' -Confirm:$false -ErrorAction SilentlyContinue
+    $State.AffinityTask = $false
+}
+
+
 $Specs = @{ Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild }
 $all = @{}
 foreach ($t in $Tweaks) { $all[$t.Id] = $t.Do }
@@ -237,10 +395,44 @@ foreach ($b in $BgTweaks) { $all[$b.Id] = $b.Do }
 foreach ($g in $SvcGroups) { $svcs = $g.Svcs; $all[$g.Id] = [scriptblock]::Create("foreach (`$x in @('" + ($svcs -join "','") + "')) { [void](Set-SvcStart `$x 4) }") }
 
 $ok = New-List
+$script:Extra = $null
 switch ($Action) {
+    'restore' { Ensure-RestorePoint; Save-State }
+    'cores-info' { Load-CoreTypes; $info = Get-CoreInfo; $info.saved = $State.Cores; $info.task = $State.AffinityTask; $script:Extra = $info }
+    'cores-bench' {
+        Load-CoreTypes; $info = Get-CoreInfo
+        $first = [int[]]@($info.cores | ForEach-Object { $_.logical[0] })
+        $script:Extra = [ordered]@{ scores = @([SyncBench]::Run($first, 600, 3) | ForEach-Object { [math]::Round($_ / 1e6, 2) }) }
+    }
+    'cores-apply' {
+        $a = [System.Text.Encoding]::UTF8.GetString([byte[]]@(for ($i = 0; $i -lt $Arg.Length; $i += 2) { [Convert]::ToByte($Arg.Substring($i, 2), 16) })) | ConvertFrom-Json
+        Ensure-RestorePoint
+        if ($a.gpu.Count -gt 0) {
+            $m = Mask-Of @($a.gpu)
+            Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "gpu irq -> $($a.gpu -join ',') $($_.FriendlyName)" }
+        }
+        if ($a.usb.Count -gt 0) {
+            $m = Mask-Of @($a.usb)
+            Get-PnpDevice -Class USB -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "usb irq -> $($a.usb -join ',') $($_.FriendlyName)" }
+        }
+        $exes = @($a.exes | Where-Object { $_ -match '^[A-Za-z0-9_.\- ]+$' })
+        if ($a.game.Count -gt 0 -and $exes.Count -gt 0) { Install-AffinityWatcher $exes (Mask-Of @($a.game)); Log "game $($exes -join ',') -> $($a.game -join ',')" }
+        else { Remove-AffinityWatcher }
+        $State.Cores = $a
+        Save-State
+    }
+    'cores-reset' {
+        Remove-AffinityWatcher
+        foreach ($id in @($State.Irq)) { Remove-Item -LiteralPath (Conv-Path "HKLM\SYSTEM\CurrentControlSet\Enum\$id\Device Parameters\Interrupt Management\Affinity Policy") -Recurse -Force -ErrorAction SilentlyContinue }
+        $State.Irq.Clear()
+        $keep = New-List; foreach ($r in $State.Reg) { if ($r.Path -notlike '*Affinity Policy') { [void]$keep.Add($r) } }
+        $State.Reg = $keep; $State.Cores = $null
+        Save-State
+        Log 'cores reset'
+    }
+
     'apply' {
         $want = @($Ids -split ',' | Where-Object { $_ })
-        if ($want.Count -gt 0) { Ensure-RestorePoint }
         foreach ($id in $want) {
             if (-not $all.ContainsKey($id)) { Log "unknown tweak $id"; continue }
             try { & $all[$id]; [void]$ok.Add($id); if (-not ($State.Applied -contains $id)) { [void]$State.Applied.Add($id) } ; Log "applied $id" }
@@ -249,9 +441,10 @@ switch ($Action) {
         Save-State
     }
     'revert' {
+        Remove-AffinityWatcher
         $n = Restore-AllReg
         foreach ($t in @($State.Tasks)) { schtasks /Change /TN $t /Enable 2>$null | Out-Null }
-        $State.Tasks.Clear(); $State.Irq.Clear(); $State.Applied.Clear()
+        $State.Tasks.Clear(); $State.Irq.Clear(); $State.Applied.Clear(); $State.Cores = $null
         if ($State.Power) { powercfg /setactive $State.Power | Out-Null; $State.Power = $null }
         powercfg /delete 77777777-7777-7777-7777-777777777777 2>$null | Out-Null
         if ($State.Hib) { powercfg /h on | Out-Null; $State.Hib = $false }
@@ -266,4 +459,7 @@ switch ($Action) {
     tasks = $State.Tasks.Count
     power = $State.Power
     logs = @($script:Logs)
-} | ConvertTo-Json -Depth 4 -Compress
+    restoreDate = $State.RestoreDate
+    cores = $State.Cores
+    extra = $script:Extra
+} | ConvertTo-Json -Depth 8 -Compress
