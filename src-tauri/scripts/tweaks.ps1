@@ -97,7 +97,12 @@ function Set-Reg([string]$path, [string]$name, [string]$type, $value) {
     try {
         if (-not (Test-Path -LiteralPath $pp)) { New-Item -Path $pp -Force -ErrorAction Stop | Out-Null }
         New-ItemProperty -LiteralPath $pp -Name $name -PropertyType $type -Value $value -Force -ErrorAction Stop | Out-Null
-    } catch { Log "  ! $path\$name : $($_.Exception.Message)" }
+    } catch {
+        # Protected key (TrustedInstaller): nothing changed, so drop the backup entry instead of trying to revert it later.
+        $last = $State.Reg.Count - 1
+        if ($last -ge 0 -and $State.Reg[$last].Path -eq $path -and $State.Reg[$last].Name -eq $name) { $State.Reg.RemoveAt($last); $script:RegIndex.Remove("$path|$name") }
+        Log "  ! $path\$name : $($_.Exception.Message)"
+    }
 }
 
 function Get-RegValue([string]$path, [string]$name) {
