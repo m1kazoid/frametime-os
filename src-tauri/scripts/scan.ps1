@@ -185,6 +185,10 @@ $s.powerPlan = if ($pl -match '\((.+)\)') { $Matches[1] } else { '' }
 
 $procs = Get-Process
 $s.processes = $procs.Count
+# Process count on the very first scan, to show "было / стало" on the main screen.
+$bl = 'C:\Frametime\baseline.json'
+if (-not (Test-Path $bl)) { New-Item -ItemType Directory -Force 'C:\Frametime' | Out-Null; [IO.File]::WriteAllText($bl, ([ordered]@{ processes = $s.processes; date = (Get-Date).ToString('s') } | ConvertTo-Json -Compress)) }
+try { $b = Get-Content $bl -Raw | ConvertFrom-Json; $s.baseProcesses = [int]$b.processes; $s.baseDate = [string]$b.date } catch { }
 $s.svchost = @($procs | Where-Object { $_.Name -eq 'svchost' }).Count
 $s.services = @(Get-Service | Where-Object { $_.Status -eq 'Running' }).Count
 $os = Get-CimInstance Win32_OperatingSystem

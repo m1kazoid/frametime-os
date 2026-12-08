@@ -12,6 +12,7 @@ fn script_body(name: &str) -> Option<&'static str> {
     match name {
         "scan" => Some(include_str!("../scripts/scan.ps1")),
         "tweaks" => Some(include_str!("../scripts/tweaks.ps1")),
+        "tools" => Some(include_str!("../scripts/tools.ps1")),
         _ => None,
     }
 }
@@ -78,6 +79,19 @@ async fn tweaks(action: String, ids: Vec<String>) -> Result<String, String> {
     run_async("tweaks", vec!["-Action".into(), action, "-Ids".into(), ids.join(",")]).await
 }
 
+/// Any action that takes a JSON argument. Script and action come from fixed lists; the argument is hex-encoded JSON.
+#[tauri::command]
+async fn act(script: String, action: String, arg: String) -> Result<String, String> {
+    let script: &'static str = match (script.as_str(), action.as_str()) {
+        ("tweaks", "cores-apply" | "irq-list" | "irq-set" | "svc-set" | "net-reset") => "tweaks",
+        ("tools", "lat" | "lat-list" | "timer-test" | "clean-scan" | "clean-run" | "purge" | "net-flush" | "bench-prep" | "bench" | "bench-list") => "tools",
+        _ => return Err("bad action".into()),
+    };
+    let arg = if arg.is_empty() { "{}".to_string() } else { arg };
+    let hex: String = arg.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    run_async(script, vec!["-Action".into(), action, "-Arg".into(), hex]).await
+}
+
 /// Core / interrupt affinity plan from the UI. Sent hex-encoded so quotes survive the command line.
 #[tauri::command]
 async fn cores_apply(plan: String) -> Result<String, String> {
@@ -97,7 +111,7 @@ async fn reboot() -> Result<String, String> {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![scan, tweaks, cores_apply, reboot])
+        .invoke_handler(tauri::generate_handler![scan, tweaks, act, cores_apply, reboot])
         .run(tauri::generate_context!())
         .expect("error while running Frametime OS");
 }

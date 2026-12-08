@@ -3,21 +3,38 @@ on: workflow_dispatch
 jobs:
   selftest:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Run scripts with timing
         shell: powershell
         run: |
           $s = "$env:TEMP\ftst"; New-Item -ItemType Directory -Force $s | Out-Null
-          foreach ($f in 'scan.ps1','tweaks.ps1') { $t = [IO.File]::ReadAllText("src-tauri\scripts\$f", [Text.Encoding]::UTF8); [IO.File]::WriteAllText("$s\$f", $t, (New-Object Text.UTF8Encoding($true))) }
+          foreach ($f in 'scan.ps1','tweaks.ps1','tools.ps1') { $t = [IO.File]::ReadAllText("src-tauri\scripts\$f", [Text.Encoding]::UTF8); [IO.File]::WriteAllText("$s\$f", $t, (New-Object Text.UTF8Encoding($true))) }
+          function hx($o) { -join ([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress)) | ForEach-Object { $_.ToString('x2') }) }
           foreach ($t in @(
             @{ f = 'scan.ps1'; a = @() },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') },
             @{ f = 'tweaks.ps1'; a = @('-Action','cores-info') },
             @{ f = 'tweaks.ps1'; a = @('-Action','cores-bench') },
-            @{ f = 'tweaks.ps1'; a = @('-Action','apply','-Ids','bg-bing,mouse,bg-split') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','irq-list') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','apply','-Ids','bg-bing,mouse,bg-split,prio-26,prio-2a,mbuf-20,pw-park,pw-boost,pw-throttle,net-nagle,net-qos,net-adapter,in-usbpower,task-maps,task-ceip,gpu-ulps') },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','irq-set','-Arg',(hx @{ id = 'none'; msi = $true })) },
+            @{ f = 'tweaks.ps1'; a = @('-Action','svc-set','-Arg',(hx @{ timer = 5000; cleanMB = 1024 })) },
+            @{ f = 'tweaks.ps1'; a = @('-Action','cores-apply','-Arg',(hx @{ mode = 'auto'; irqCore = 3; gpu = @(7); usb = @(7); game = @(0,1,2,3,4,5); exes = @('dwm','notepad.exe') })) },
+            @{ f = 'tweaks.ps1'; a = @('-Action','status') },
+            @{ f = 'tools.ps1'; a = @('-Action','bench-check') },
+            @{ f = 'tools.ps1'; a = @('-Action','lat','-Arg',(hx @{ label = 'CI' })) },
+            @{ f = 'tools.ps1'; a = @('-Action','lat-list') },
+            @{ f = 'tools.ps1'; a = @('-Action','timer-test','-Arg',(hx @{ res = 5000 })) },
+            @{ f = 'tools.ps1'; a = @('-Action','clean-scan') },
+            @{ f = 'tools.ps1'; a = @('-Action','clean-run','-Arg',(hx @{ ids = @('tmp-user','thumbs') })) },
+            @{ f = 'tools.ps1'; a = @('-Action','purge') },
+            @{ f = 'tools.ps1'; a = @('-Action','net-flush') },
+            @{ f = 'tools.ps1'; a = @('-Action','bench-prep') },
+            @{ f = 'tools.ps1'; a = @('-Action','bench','-Arg',(hx @{ process = 'dwm.exe'; seconds = 5; label = 'CI' })) },
+            @{ f = 'tools.ps1'; a = @('-Action','bench-list') },
             @{ f = 'tweaks.ps1'; a = @('-Action','revert') },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') }
           )) {
@@ -28,4 +45,5 @@ jobs:
             Write-Host "took $([math]::Round($sw.Elapsed.TotalSeconds,1)) s, exit $($p.ExitCode)"
             (Get-Content out.txt -Tail 1) -replace '"logs":\[[^\]]*\],','' | ForEach-Object { $_.Substring(0, [math]::Min(700, $_.Length)) }; Get-Content err.txt -Tail 15
           }
-          Get-Content C:\Frametime\log.txt -ErrorAction SilentlyContinue | Select-Object -Last 20
+          Get-ScheduledTask -TaskName 'Frametime*' -ErrorAction SilentlyContinue | Format-Table TaskName, State
+          Get-Content C:\Frametime\log.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
