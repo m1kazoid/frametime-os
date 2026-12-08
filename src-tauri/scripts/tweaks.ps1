@@ -701,11 +701,11 @@ switch ($Action) {
         Ensure-RestorePoint
         if ($a.gpu.Count -gt 0) {
             $m = Mask-Of @($a.gpu)
-            Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "gpu irq -> $($a.gpu -join ',') $($_.FriendlyName)" }
+            Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "gpu irq -> $($a.gpu -join ',') $($_.FriendlyName)" }
         }
         if ($a.usb.Count -gt 0) {
             $m = Mask-Of @($a.usb)
-            Get-PnpDevice -Class USB -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "usb irq -> $($a.usb -join ',') $($_.FriendlyName)" }
+            Get-PnpDevice -Class USB -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\*' } | ForEach-Object { Set-IrqAffinity $_.InstanceId $m; Log "usb irq -> $($a.usb -join ',') $($_.FriendlyName)" }
         }
         $exes = @($a.exes | Where-Object { $_ -match '^[A-Za-z0-9_.\- ]+$' } | ForEach-Object { ($_ -replace '\.exe$', '') + '.exe' })
         foreach ($e in $exes) { Set-Reg "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$e\PerfOptions" 'CpuPriorityClass' 'DWord' 3 }

@@ -60,7 +60,9 @@ function Get-CleanFiles($t) {
     foreach ($p in $t.paths) {
         if (-not (Test-Path $p -ErrorAction SilentlyContinue)) { continue }
         $items = if ((Get-Item $p -Force -ErrorAction SilentlyContinue) -is [IO.DirectoryInfo] -and $p -notmatch '\*') { Get-ChildItem $p -Recurse -Force -File -ErrorAction SilentlyContinue } else { Get-Item $p -Force -ErrorAction SilentlyContinue }
-        $items | Where-Object { $_.FullName -notmatch '\\Temp\\frametime\\' }
+        # Temp: skip files touched in the last day, they may belong to a running installer or to us.
+        $fresh = if ($t.id -like 'tmp-*') { (Get-Date).AddDays(-1) } else { [datetime]::MaxValue }
+        $items | Where-Object { $_.FullName -notmatch '\\Temp\\frametime\\' -and $_.LastWriteTime -lt $fresh }
     }
 }
 function Measure-Clean($t) { $s = (Get-CleanFiles $t | Measure-Object Length -Sum).Sum; [int64]$(if ($s) { $s } else { 0 }) }

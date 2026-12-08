@@ -43,7 +43,7 @@ jobs:
             $p = Start-Process powershell -ArgumentList (@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$s\$($t.f)") + $t.a) -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
             if (-not $p.WaitForExit(90000)) { Write-Host "TIMEOUT after 90s"; $p.Kill() }
             Write-Host "took $([math]::Round($sw.Elapsed.TotalSeconds,1)) s, exit $($p.ExitCode)"
-            (Get-Content out.txt -Tail 1) -replace '"logs":\[[^\]]*\],','' | ForEach-Object { $_.Substring(0, [math]::Min(700, $_.Length)) }; Get-Content err.txt -Tail 15
+            (Get-Content out.txt -Tail 1 -Encoding UTF8) -replace '"logs":\[[^\]]*\],','' | ForEach-Object { $_.Substring(0, [math]::Min(700, $_.Length)) }; Get-Content err.txt -Tail 15 -Encoding UTF8
           }
           Get-ScheduledTask -TaskName 'Frametime*' -ErrorAction SilentlyContinue | Format-Table TaskName, State
           Get-Content C:\Frametime\log.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
