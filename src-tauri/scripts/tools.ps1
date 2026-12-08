@@ -74,7 +74,8 @@ function Get-PresentMon {
     $have = Get-ChildItem $Tools -Filter 'PresentMon-*-x64.exe' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
     if ($have) { return $have.FullName }
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $rels = @(Invoke-RestMethod 'https://api.github.com/repos/GameTechDev/PresentMon/releases?per_page=15' -TimeoutSec 30)
+    # PS 5.1 hands back the JSON array as one object; assigning first lets foreach walk the releases.
+    $rels = Invoke-RestMethod 'https://api.github.com/repos/GameTechDev/PresentMon/releases?per_page=15' -TimeoutSec 30 -UserAgent 'Frametime'
     $asset = $null
     foreach ($r in $rels) { if ($r.prerelease) { continue }; $asset = @($r.assets | Where-Object { $_.name -match '^PresentMon-[\d.]+-x64\.exe$' })[0]; if ($asset) { break } }
     if (-not $asset) { throw 'не нашёл PresentMon-<версия>-x64.exe в релизах GameTechDev/PresentMon' }
