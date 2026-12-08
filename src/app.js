@@ -5,6 +5,7 @@ const S = { page: 'home', scan: null, scanErr: null, tw: null, sel: new Set(), b
 const C = { info: null, err: null, scores: null, mode: 'auto', irq: null, busy: '', games: ['cs2.exe'], adding: false, devs: null, devErr: null };
 const W = { sub: 'main', clean: null, cleanSel: new Set() };
 const L = { hist: null, busy: '', timer: null, label: 'До' };
+const WP = { c: null, user: null, busy: '', urls: {}, raf: 0 };
 const B = { hist: null, busy: '', count: 0, label: 'Сток', custom: '', secs: 60, proc: 'cs2.exe', last: null };
 
 // ---------- backend ----------
@@ -204,6 +205,123 @@ function viewWindows() {
 }
 function fmtBytes(b) { if (b >= 1 << 30) return (b / (1 << 30)).toFixed(1).replace('.', ',') + ' ГБ'; if (b >= 1 << 20) return Math.round(b / (1 << 20)) + ' МБ'; return b ? Math.max(1, Math.round(b / 1024)) + ' КБ' : '0'; }
 const num = (v, d) => (v == null ? '—' : (+v).toFixed(d == null ? 1 : d).replace('.', ','));
+
+// ---------- Обои ----------
+function wallDefault() { return { src: 'builtin', k: 0, file: '', color: 0, r: 64, g: 200, b: 255, name: true, live: true, fit: 'fill', cycle: 'off' }; }
+function wallLabel(c) { return c.src === 'builtin' ? WALL_BUILTIN[c.k][0] : c.src === 'media' ? (WALL_MEDIA.find(([f]) => f === c.file) || [, c.file])[1] : c.file.replace(/\.[^.]+$/, ''); }
+const wallSrc = (src, file) => (src === 'media' ? 'wallpapers/' + file : WP.urls[file] || '');
+async function wallLoad() {
+  if (WP.c) return;
+  WP.c = wallDefault();
+  try { const raw = TAURI ? await TAURI.invoke('wall_conf') : '{}'; const j = JSON.parse(raw); if (j.src) Object.assign(WP.c, j); } catch (e) { }
+  await wallUserList();
+}
+async function wallUserList() {
+  const names = TAURI ? await TAURI.invoke('wall_list').catch(() => []) : Object.keys(WP.urls);
+  for (const n of names) if (!WP.urls[n]) { try { WP.urls[n] = URL.createObjectURL(new Blob([await TAURI.invoke('wall_read', { name: n })])); } catch (e) { } }
+  WP.user = names;
+  if (S.page === 'wallpapers') render();
+}
+function wallImage(c) {
+  if (c.src === 'builtin') return Promise.resolve(null);
+  return new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = wallSrc(c.src, c.file); });
+}
+// Animated preview; stops itself when the tab changes.
+function wallPreview() {
+  cancelAnimationFrame(WP.raf);
+  const cv = document.getElementById('wprev'); if (!cv) return;
+  const c = WP.c; const d = devicePixelRatio || 1;
+  cv.width = Math.round(cv.clientWidth * d); cv.height = Math.round(cv.clientHeight * d);
+  const g = cv.getContext('2d'); const mons = [{ x: 0, y: 0, w: cv.width, h: cv.height }];
+  wallImage(c).then((img) => {
+    const loop = (now) => {
+      if (!document.body.contains(cv)) return;
+      const [dx, dy] = c.live && c.src === 'builtin' ? wallDrift(now / 1000) : [0, 0];
+      wallFrame(g, c, img, mons, dx, dy);
+      if (c.live && c.src === 'builtin') WP.raf = requestAnimationFrame(loop);
+    };
+    document.fonts.load('900 40px Unbounded').finally(() => { WP.raf = requestAnimationFrame(loop); });
+  }).catch(() => {});
+}
+const seg = (key, list) => `<div class="seg" role="radiogroup">${list.map(([v, t]) => `<button role="radio" aria-checked="${WP.c[key] === v}" class="${WP.c[key] === v ? 'on' : ''}" data-wseg="${key}:${v}">${t}</button>`).join('')}</div>`;
+const swc = (key, label) => `<button class="sw ${WP.c[key] ? 'on' : ''}" role="switch" aria-checked="${!!WP.c[key]}" aria-label="${label}" data-wsw="${key}"><span></span></button>`;
+const wtile = (src, file, name, on) => `<button class="wtile ${on ? 'on' : ''}" aria-pressed="${on}" aria-label="${esc(name)}" data-wpick="${src}:${esc(file)}"><img src="${wallSrc(src, file)}" alt="" loading="lazy"><span>${esc(name)}</span>${src === 'user' ? `<i role="button" aria-label="Удалить ${esc(name)}" data-wdel="${esc(file)}">×</i>` : ''}</button>`;
+function viewWall() {
+  if (!WP.c) { wallLoad().then(render); return '<div class="glass soon"><div class="spinner"></div></div>'; }
+  const c = WP.c; const bi = c.src === 'builtin'; const custom = c.color >= WALL_COLORS.length;
+  const hex = '#' + [c.r, c.g, c.b].map((v) => ('0' + v.toString(16)).slice(-2)).join('');
+  setTimeout(wallPreview, 0);
+  return `<header class="head" style="display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px"><div><h1>Обои</h1><p class="lead">Выбери картинку и поставь её на рабочий стол. Встроенные обои можно перекрасить и оживить, а свои картинки лежат в медиатеке.</p></div>
+    <button class="btn" data-act="wall-add">Добавить обои</button></header>
+  <section class="glass card wmain">
+    <canvas id="wprev" class="wprev" role="img" aria-label="Предпросмотр обоев"></canvas>
+    <div style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:16px">
+      <div><div class="muted small">Выбрано</div><div style="font-size:20px;font-weight:700;margin-top:4px">${esc(wallLabel(c))}</div></div>
+      ${bi ? `<div><div class="muted small" style="margin-bottom:8px">Цвет свечения</div><div style="display:flex;flex-wrap:wrap;gap:10px">
+        ${WALL_COLORS.map(([n, v], i) => `<button class="wdot ${c.color === i ? 'on' : ''}" aria-label="${n}" aria-pressed="${c.color === i}" data-wcolor="${i}" style="background:rgb(${v})"></button>`).join('')}
+        <button class="wdot custom ${custom ? 'on' : ''}" aria-label="Свой цвет" aria-pressed="${custom}" data-wcolor="${WALL_COLORS.length}" style="background:rgb(${c.r},${c.g},${c.b})">RGB</button></div>
+        ${custom ? `<div class="rgb"><label class="muted small" for="wpick">Свой цвет</label> <input id="wpick" type="color" value="${hex}"> <span class="mono small">${hex}</span>
+          ${[['R', 'r'], ['G', 'g'], ['B', 'b']].map(([k, key]) => `<label class="rgbrow"><b>${k}</b><input type="range" min="0" max="255" value="${c[key]}" data-wrgb="${key}" aria-label="${k}"><span class="mono">${c[key]}</span></label>`).join('')}</div>` : ''}</div>
+      <div class="opt">${swc('live', 'Живые обои')}<div><div class="t">Живые обои</div><div class="muted small">Свет медленно переливается сам. Во время игры анимация встаёт на паузу.</div></div></div>` : ''}
+      <div class="opt">${swc('name', 'Название по центру')}<div><div class="t">Название по центру</div><div class="muted small">Frametime белым, OS цветом свечения. Работает и на картинках из медиатеки.</div></div></div>
+      ${bi ? '' : `<div><div class="muted small" style="margin-bottom:8px">Как растянуть</div>${seg('fit', [['fill', 'Заполнить'], ['fit', 'По размеру'], ['center', 'По центру']])}</div>`}
+      <div><div class="muted small" style="margin-bottom:8px">Менять сами</div>${seg('cycle', [['off', 'Нет'], ['1h', 'Каждый час'], ['day', 'Каждый день'], ['boot', 'При запуске']])}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px"><button class="btn primary" data-act="wall-set" ${WP.busy ? 'disabled' : ''}>${WP.busy === 'desk' ? 'Ставлю…' : 'Поставить на рабочий стол'}</button><button class="btn" data-act="wall-lock" ${WP.busy ? 'disabled' : ''}>${WP.busy === 'lock' ? 'Ставлю…' : 'И на экран блокировки'}</button></div>
+    </div></section>
+  <section class="glass card"><div class="sechead"><h2>Встроенные</h2><span class="muted small">живые, меняют цвет</span></div>
+    <div class="wgrid">${WALL_BUILTIN.map(([n], i) => `<button class="wtile ${bi && c.k === i ? 'on' : ''}" aria-pressed="${bi && c.k === i}" aria-label="${n}" data-wpick="builtin:${i}"><canvas data-wthumb="${i}"></canvas><span>${n}</span></button>`).join('')}</div></section>
+  <section class="glass card" id="wdrop"><div class="sechead"><h2>Медиатека</h2><span class="mono muted small">${WALL_MEDIA.length + (WP.user || []).length} картинок</span></div>
+    <div class="wgrid">${WALL_MEDIA.map(([f, n]) => wtile('media', f, n, c.src === 'media' && c.file === f)).join('')}${(WP.user || []).map((f) => wtile('user', f, f.replace(/\.[^.]+$/, ''), c.src === 'user' && c.file === f)).join('')}</div>
+    <p class="muted small" style="margin:14px 0 0">Новые картинки добавляются кнопкой «Добавить обои» или перетаскиванием в окно. JPG, PNG или WebP.</p></section>
+  <input type="file" id="wfile" accept="image/jpeg,image/png,image/webp" multiple hidden>`;
+}
+function wallThumbs() {
+  document.querySelectorAll('canvas[data-wthumb]').forEach((cv) => {
+    cv.width = 300; cv.height = 188; const k = +cv.dataset.wthumb;
+    wallPaint(cv.getContext('2d'), k, wallRgb(WP.c), cv.width, cv.height, 0, 0);
+  });
+}
+async function wallAddFiles(files) {
+  let n = 0;
+  for (const f of files) {
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type)) { toast(`${f.name}: нужен JPG, PNG или WebP`); continue; }
+    const name = f.name.replace(/[\\/:*?"<>|]/g, '_').replace(/^frametime-/i, '');
+    const buf = new Uint8Array(await f.arrayBuffer());
+    try {
+      if (TAURI) await TAURI.invoke('wall_write', buf, { headers: { 'x-name': [...new TextEncoder().encode(name)].map((b) => b.toString(16).padStart(2, '0')).join('') } });
+      WP.urls[name] = URL.createObjectURL(new Blob([buf], { type: f.type })); n++;
+      WP.c = Object.assign(WP.c, { src: 'user', file: name });
+    } catch (e) { toast(`${f.name}: ${e}`); }
+  }
+  if (n) toast(`Добавлено: ${n}.`);
+  await wallUserList();
+}
+// Renders the full desktop (all monitors) to PNG and returns its bytes.
+async function wallRender(lock) {
+  const c = WP.c;
+  const mons = (S.scan && S.scan.monitors && S.scan.monitors.length) ? S.scan.monitors : [{ w: screen.width * devicePixelRatio, h: screen.height * devicePixelRatio, primary: true }];
+  const list = lock ? [mons.find((m) => m.primary) || mons[0]] : [mons.find((m) => m.primary) || mons[0]];
+  // Windows "span" mode is unreliable with mixed layouts, so one picture at the primary resolution, filled on every screen.
+  const m = list[0]; const cv = document.createElement('canvas'); cv.width = m.w; cv.height = m.h;
+  await document.fonts.load('900 40px Unbounded').catch(() => {});
+  wallFrame(cv.getContext('2d'), c, await wallImage(c), [{ x: 0, y: 0, w: m.w, h: m.h }], 0, 0);
+  const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+async function wallApply(lock) {
+  WP.busy = lock ? 'lock' : 'desk'; render();
+  try {
+    const name = lock ? 'frametime-lock.png' : 'frametime-desktop.png';
+    const png = await wallRender(lock);
+    const hexName = [...new TextEncoder().encode(name)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const file = TAURI ? await TAURI.invoke('wall_write', png, { headers: { 'x-name': hexName } }) : 'C:\\Frametime\\wallpapers\\' + name;
+    const live = !lock && WP.c.live && WP.c.src === 'builtin';
+    const r = await run('tweaks', 'wall-set', { file, lock, live, conf: lock ? null : WP.c });
+    S.tw = Object.assign(S.tw || {}, { regCount: r.regCount });
+    toast(lock ? 'Готово, экран блокировки тоже.' : live ? 'Готово. Живые обои включатся через пару секунд.' : 'Обои стоят.');
+  } catch (e) { toast('Не вышло поставить обои: ' + e); }
+  WP.busy = ''; render();
+}
 
 // ---------- Задержки ----------
 const LAT_KEYS = ['dpc', 'isr', 'dpcMax', 'ints', 'ctx', 'queue', 'timer', 'sleepAvg', 'sleepMax'];
@@ -440,7 +558,7 @@ const VIEWS = {
   latency: viewLatency,
   bench: viewBench,
   cores: viewCores,
-  wallpapers: () => viewSoon('Обои', 'Живые обои в стиле Frametime и медиатека своих картинок.', ['Стекло, Графит, Туман с переливом', 'Свой цвет через RGB', 'Название Frametime OS по центру', 'Пауза анимации во время игры'])
+  wallpapers: viewWall,
 };
 
 // ---------- render ----------
@@ -449,7 +567,7 @@ function render() {
   document.getElementById('navBottom').innerHTML = NAV_BOTTOM.map(([id, t, ic]) => `<a class="${S.page === id ? 'on' : ''}" data-go="${id}">${icon(ic)}${t}</a>`).join('');
   const v = document.getElementById('view');
   const top = v.scrollTop;
-  try { v.innerHTML = VIEWS[S.page](); }
+  try { v.innerHTML = VIEWS[S.page](); if (S.page === 'wallpapers' && WP.c) wallThumbs(); }
   catch (e) { v.innerHTML = `<div class="glass soon"><h2>Экран не отрисовался</h2><p class="muted small">${esc(String(e && e.message || e))}</p><button class="btn" data-go="home">На главную</button></div>`; }
   v.scrollTop = top;
 }
@@ -477,7 +595,7 @@ function rebootBanner() {
 }
 
 document.addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-go],[data-act],[data-sw],[data-tab],[data-info],[data-core],[data-mode],[data-sub],[data-radio],[data-clean],[data-cleanmb],[data-latlabel],[data-timer],[data-blabel],[data-bsecs],[data-gdel],[data-devmsi]');
+  const el = e.target.closest('[data-go],[data-act],[data-sw],[data-tab],[data-info],[data-core],[data-mode],[data-sub],[data-radio],[data-clean],[data-cleanmb],[data-latlabel],[data-timer],[data-blabel],[data-bsecs],[data-gdel],[data-devmsi],[data-wpick],[data-wdel],[data-wcolor],[data-wseg],[data-wsw]');
   if (!el || el.disabled) return;
   if (el.dataset.go) { S.page = el.dataset.go; document.getElementById('view').scrollTop = 0; render(); return; }
   if (el.dataset.tab) { S.tab = el.dataset.tab; S.info = null; render(); return; }
@@ -494,11 +612,23 @@ document.addEventListener('click', async (e) => {
   if (d.blabel) { B.label = d.blabel; render(); return; }
   if (d.bsecs) { B.secs = +d.bsecs; render(); return; }
   if (d.gdel) { C.games.splice(+d.gdel, 1); render(); return; }
+  if (d.wdel) {
+    e.stopPropagation();
+    try { if (TAURI) await TAURI.invoke('wall_del', { name: d.wdel }); delete WP.urls[d.wdel]; if (WP.c.src === 'user' && WP.c.file === d.wdel) Object.assign(WP.c, { src: 'builtin', k: 0 }); await wallUserList(); } catch (err) { toast('Ошибка: ' + err); }
+    return;
+  }
+  if (d.wpick) { const [src, v] = d.wpick.split(/:(.*)/); if (src === 'builtin') Object.assign(WP.c, { src, k: +v }); else Object.assign(WP.c, { src, file: v }); render(); return; }
+  if (d.wcolor) { WP.c.color = +d.wcolor; render(); return; }
+  if (d.wseg) { const [k, v] = d.wseg.split(':'); WP.c[k] = v; render(); return; }
+  if (d.wsw) { WP.c[d.wsw] = !WP.c[d.wsw]; render(); return; }
   if (d.devmsi) { const dv = C.devs.find((x) => x.id === d.devmsi); setDevice({ id: d.devmsi, msi: !dv.msi }); return; }
   if (el.dataset.sw) { const id = el.dataset.sw; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
   const act = el.dataset.act;
   if (act === 'game-add') { C.adding = true; render(); const i = document.getElementById('gadd'); if (i) i.focus(); return; }
   if (act === 'clean-scan') { cleanScan(); return; }
+  if (act === 'wall-add') { document.getElementById('wfile').click(); return; }
+  if (act === 'wall-set') { wallApply(false); return; }
+  if (act === 'wall-lock') { wallApply(true); return; }
   if (act === 'clean-run') {
     const ids = [...W.cleanSel]; W.busy = 'run'; render();
     try { const r = await run('tools', 'clean-run', { ids }); toast(`Освобождено ${fmtBytes(r.extra.freed)}.`); W.cleanSel.clear(); } catch (err) { toast('Ошибка: ' + err); }
@@ -620,9 +750,15 @@ document.addEventListener('keydown', (e) => {
   if (e.target.id === 'gadd') { if (e.key === 'Enter') addGame(e.target.value); if (e.key === 'Escape') { C.adding = false; render(); } }
 });
 document.addEventListener('focusout', (e) => { if (e.target.id === 'gadd' && C.adding) addGame(e.target.value); });
+// Drag & drop pictures anywhere in the window while on the wallpapers tab.
+document.addEventListener('dragover', (e) => { if (S.page === 'wallpapers') e.preventDefault(); });
+document.addEventListener('drop', (e) => { if (S.page !== 'wallpapers') return; e.preventDefault(); wallAddFiles([...e.dataTransfer.files]); });
 document.addEventListener('input', (e) => { if (e.target.id === 'bproc') B.proc = e.target.value; if (e.target.id === 'bcustom') B.custom = e.target.value; });
 document.addEventListener('change', (e) => {
   const d = e.target.dataset;
+  if (e.target.id === 'wfile') { wallAddFiles([...e.target.files]); return; }
+  if (e.target.id === 'wpick') { const v = e.target.value; Object.assign(WP.c, { r: parseInt(v.slice(1, 3), 16), g: parseInt(v.slice(3, 5), 16), b: parseInt(v.slice(5, 7), 16) }); render(); return; }
+  if (d.wrgb) { WP.c[d.wrgb] = +e.target.value; render(); return; }
   if (d.devcpu) setDevice({ id: d.devcpu, cpu: +e.target.value });
   if (d.devprio) setDevice({ id: d.devprio, prio: +e.target.value });
 });

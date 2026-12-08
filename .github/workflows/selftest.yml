@@ -11,6 +11,9 @@ jobs:
         run: |
           $s = "$env:TEMP\ftst"; New-Item -ItemType Directory -Force $s | Out-Null
           foreach ($f in 'scan.ps1','tweaks.ps1','tools.ps1') { $t = [IO.File]::ReadAllText("src-tauri\scripts\$f", [Text.Encoding]::UTF8); [IO.File]::WriteAllText("$s\$f", $t, (New-Object Text.UTF8Encoding($true))) }
+          New-Item -ItemType Directory -Force C:\Frametime\wallpapers | Out-Null
+          Add-Type -AssemblyName System.Drawing; $bm = New-Object System.Drawing.Bitmap 64, 36; $bm.Save('C:\Frametime\wallpapers\frametime-desktop.png'); $bm.Dispose()
+          "wallpaper before: $((Get-ItemProperty 'HKCU:\Control Panel\Desktop').Wallpaper)"
           function hx($o) { -join ([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Compress)) | ForEach-Object { $_.ToString('x2') }) }
           foreach ($t in @(
             @{ f = 'scan.ps1'; a = @() },
@@ -35,6 +38,8 @@ jobs:
             @{ f = 'tools.ps1'; a = @('-Action','bench-prep') },
             @{ f = 'tools.ps1'; a = @('-Action','bench','-Arg',(hx @{ process = 'dwm.exe'; seconds = 5; label = 'CI' })) },
             @{ f = 'tools.ps1'; a = @('-Action','bench-list') },
+            @{ f = 'tweaks.ps1'; a = @('-Action','wall-set','-Arg',(hx @{ file = 'C:\Frametime\wallpapers\frametime-desktop.png'; lock = $true; live = $false; conf = @{ src = 'builtin'; k = 0; name = $true } })) },
+            @{ f = 'tweaks.ps1'; a = @('-Action','wall-set','-Arg',(hx @{ file = 'C:\Windows\win.ini'; lock = $false })) },
             @{ f = 'tweaks.ps1'; a = @('-Action','revert') },
             @{ f = 'tweaks.ps1'; a = @('-Action','status') }
           )) {
@@ -45,5 +50,6 @@ jobs:
             Write-Host "took $([math]::Round($sw.Elapsed.TotalSeconds,1)) s, exit $($p.ExitCode)"
             (Get-Content out.txt -Tail 1 -Encoding UTF8) -replace '"logs":\[[^\]]*\],','' | ForEach-Object { $_.Substring(0, [math]::Min(700, $_.Length)) }; Get-Content err.txt -Tail 15 -Encoding UTF8
           }
+          "wallpaper after revert: $((Get-ItemProperty 'HKCU:\Control Panel\Desktop').Wallpaper)"
           Get-ScheduledTask -TaskName 'Frametime*' -ErrorAction SilentlyContinue | Format-Table TaskName, State
           Get-Content C:\Frametime\log.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
