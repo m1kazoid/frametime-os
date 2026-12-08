@@ -18,7 +18,7 @@ function Read-StateFile([string]$f) {
     try { return (Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { Log "state read failed ($f): $($_.Exception.Message)"; return $null }
 }
 function Load-State {
-    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; RestoreDate = ''; Cores = $null; Hib = $false; AffinityTask = $false; Service = $false; Drs = $false; RestorePoint = $false; PendingReboot = ''; Saved = '' }
+    $s = @{ Reg = (New-List); Tasks = (New-List); Irq = (New-List); Applied = (New-List); Power = $null; RestoreDate = ''; Cores = $null; Hib = $false; AffinityTask = $false; Service = $false; Drs = $false; Wall = $false; RestorePoint = $false; PendingReboot = ''; Saved = '' }
     $j = Read-StateFile $StateFile
     if ($null -eq $j) { $j = Read-StateFile "$StateFile.bak"; if ($null -ne $j) { Log 'state restored from state.json.bak' } }
     if ($null -ne $j) {
@@ -28,6 +28,7 @@ function Load-State {
         $s.AffinityTask = [bool]$j.AffinityTask
         $s.Service = [bool]$j.Service
         $s.Drs = [bool]$j.Drs
+        $s.Wall = [bool]$j.Wall
         $s.RestoreDate = [string]$j.RestoreDate
         $s.Cores = $j.Cores
         $s.PendingReboot = [string]$j.PendingReboot
@@ -667,6 +668,40 @@ if ($State.AffinityTask) {
     Save-State; Log 'migrated Frametime Game Affinity -> Frametime Service'
 }
 
+# ---------- Wallpaper ----------
+$WallTask = 'Frametime Wallpaper'
+function Set-DesktopWallpaper([string]$file) {
+    if (-not ('FtWall' -as [type])) { Add-Type 'using System.Runtime.InteropServices; public static class FtWall { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d); }' }
+    [void][FtWall]::SystemParametersInfoW(20, 0, $file, 3)  # SPI_SETDESKWALLPAPER, update ini + broadcast
+}
+# The app's exe is our parent process; the live wallpaper task starts it with --wallpaper.
+function Get-AppExe {
+    $pp = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+    $e = (Get-CimInstance Win32_Process -Filter "ProcessId=$pp" -ErrorAction SilentlyContinue).ExecutablePath
+    if ($e -and [IO.Path]::GetFileName($e) -notin 'powershell.exe', 'pwsh.exe', 'cmd.exe') { return $e }
+}
+function Install-WallTask {
+    $t = Get-ScheduledTask -TaskName $WallTask -ErrorAction SilentlyContinue
+    if ($t) { if ($t.State -ne 'Running') { Start-ScheduledTask -TaskName $WallTask }; $State.Wall = $true; return }
+    $exe = Get-AppExe
+    if (-not $exe) { Log 'wallpaper task skipped: not started from the app'; return }
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $action = New-ScheduledTaskAction -Execute $exe -Argument '--wallpaper'
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -RunLevel Highest -LogonType Interactive
+    # Exit code 1 means Explorer restarted under us; the task brings the wallpaper back a minute later.
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $WallTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $WallTask
+    $State.Wall = $true
+    Log "wallpaper task installed: $exe"
+}
+function Remove-WallTask {
+    Unregister-ScheduledTask -TaskName $WallTask -Confirm:$false -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--wallpaper%'" -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $State.Wall = $false
+}
+
 $Specs = @{ Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild }
 $all = @{}
 foreach ($t in $Tweaks) { $all[$t.Id] = $t.Do }
@@ -755,6 +790,22 @@ switch ($Action) {
         Set-SvcConf $patch
         Save-State
     }
+    'wall-set' {
+        $a = Read-Arg
+        $file = [string]$a.file
+        if ($file -notin 'C:\Frametime\wallpapers\frametime-desktop.png', 'C:\Frametime\wallpapers\frametime-lock.png' -or -not (Test-Path -LiteralPath $file)) { throw "нет файла обоев: $file" }
+        $dk = 'HKCU\Control Panel\Desktop'
+        Set-Reg $dk 'WallpaperStyle' 'String' '10'; Set-Reg $dk 'TileWallpaper' 'String' '0'; Set-Reg $dk 'Wallpaper' 'String' $file
+        Set-DesktopWallpaper $file
+        if ($a.lock) {
+            $lk = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP'
+            Set-Reg $lk 'LockScreenImagePath' 'String' $file; Set-Reg $lk 'LockScreenImageUrl' 'String' $file; Set-Reg $lk 'LockScreenImageStatus' 'DWord' 1
+        }
+        if ($a.conf) { [IO.File]::WriteAllText((Join-Path $Root 'wallpaper.json'), ($a.conf | ConvertTo-Json -Compress -Depth 4)) }
+        if ($a.live -or ($a.conf -and $a.conf.cycle -and $a.conf.cycle -ne 'off')) { Install-WallTask } else { Remove-WallTask }
+        Log "wallpaper set: $file lock=$([bool]$a.lock) live=$([bool]$a.live)"
+        Save-State
+    }
     'net-reset' {
         netsh winsock reset | Out-Null; netsh int ip reset | Out-Null
         Log 'network reset (winsock + ip)'; Mark-Reboot; Save-State
@@ -777,7 +828,9 @@ switch ($Action) {
     'revert' {
         Remove-Service; Remove-Item $SvcFile -Force -ErrorAction SilentlyContinue
         Restore-NvProfile
+        Remove-WallTask; Remove-Item (Join-Path $Root 'wallpaper.json') -Force -ErrorAction SilentlyContinue
         $n = Restore-AllReg
+        try { Set-DesktopWallpaper ([string](Get-ItemProperty 'HKCU:\Control Panel\Desktop' -ErrorAction Stop).Wallpaper) } catch { }
         foreach ($t in @($State.Tasks)) { schtasks /Change /TN $t /Enable 2>$null | Out-Null }
         $State.Tasks.Clear(); $State.Irq.Clear(); $State.Applied.Clear(); $State.Cores = $null
         if ($State.Power) { powercfg /setactive $State.Power | Out-Null; $State.Power = $null }
