@@ -194,7 +194,7 @@ switch ($Action) {
         $csv = Join-Path $Tools 'bench-last.csv'; Remove-Item $csv -Force -ErrorAction SilentlyContinue
         $p = Start-Process $exe -ArgumentList '--process_name', $proc, '--output_file', "`"$csv`"", '--timed', $sec, '--terminate_after_timed', '--stop_existing_session', '--no_console_stats' -PassThru -WindowStyle Hidden
         if (-not $p.WaitForExit(($sec + 30) * 1000)) { $p.Kill(); throw 'PresentMon завис' }
-        if (-not (Test-Path $csv)) { throw "PresentMon не создал CSV (код $($p.ExitCode))" }
+        if (-not (Test-Path $csv)) { throw "PresentMon не поймал ни одного кадра $proc (код $($p.ExitCode)). Игра должна быть на экране, а не свёрнута." }
         $st = Get-FrameStats $csv
         $r = [ordered]@{ time = (Get-Date).ToString('s'); label = $(if ($a.label) { [string]$a.label } else { 'Замер' }); process = $proc; seconds = $sec }
         foreach ($k in $st.Keys) { $r[$k] = $st[$k] }
